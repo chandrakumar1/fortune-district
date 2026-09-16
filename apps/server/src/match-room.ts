@@ -37,6 +37,25 @@ const CLIENT_TYPES = new Set(['READY', 'START', 'COMMAND', 'NO_BID', 'GET_REPLAY
 /** D6: the room closes this long after the match finishes. */
 export const FINISHED_GRACE_MS = 60_000;
 
+/** Boundary limits (Phase 3 closure). */
+export const MAX_DISPLAY_NAME_LENGTH = 24;
+export const MAX_MESSAGES_PER_SECOND = 30;
+
+/**
+ * Sanitise a client-supplied display name at the adapter boundary, before it
+ * can reach MatchSession, MatchConfig (hence GameState), presence or the replay
+ * record: trim → strip Unicode control characters → truncate to 24 UTF-16 code
+ * units → trim again → "Player" if nothing is left. No other policy.
+ */
+export function sanitizeDisplayName(raw: unknown): string {
+  if (typeof raw !== 'string') return 'Player';
+  // eslint-disable-next-line no-control-regex
+  const cleaned = raw.trim().replace(/[\u0000-\u001F\u007F-\u009F]/g, '');
+  const cut = cleaned.length > MAX_DISPLAY_NAME_LENGTH ? cleaned.slice(0, MAX_DISPLAY_NAME_LENGTH) : cleaned;
+  const name = cut.trim();
+  return name.length > 0 ? name : 'Player';
+}
+
 /**
  * Join refusals travel to the client as the ServerError's code. Colyseus reserves
  * 5xx (`ErrorCode`) and 4xxx (`CloseCode`); ours sit above both so they can never
@@ -79,6 +98,8 @@ export class MatchRoom extends Room {
   override onCreate(options: MatchRoomOptions = {}): void {
     this.maxClients = 4;
     this.autoDispose = true;
+    // Colyseus-enforced per-client rate limit: exceeding it forcibly closes that client (it may rejoin by token).
+    this.maxMessagesPerSecond = MAX_MESSAGES_PER_SECOND;
     this.#gameClock = this.createClock();
     const seed = this.seedAllowed() && typeof options.seed === 'number' && Number.isInteger(options.seed) ? options.seed : undefined;
     const matchId = this.roomId ?? `match-${++roomCounter}`;
@@ -124,7 +145,7 @@ export class MatchRoom extends Room {
     }
     // Hold this client's messages until WELCOME (the token) has been sent, so WELCOME is always its first message.
     this.#held.set(client.sessionId, []);
-    const result = this.session.join(client.sessionId, typeof options.displayName === 'string' ? options.displayName : 'Player');
+    const result = this.session.join(client.sessionId, sanitizeDisplayName(options.displayName));
     if (!result.ok) {
       this.#clients.delete(client.sessionId);
       this.#held.delete(client.sessionId);

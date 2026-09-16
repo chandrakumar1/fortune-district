@@ -14,7 +14,7 @@ import type { Client } from '@colyseus/core';
 import { FakeClock } from '../src/clock.ts';
 import { applyCommand, createInitialState, legalCommands, projectForPlayer } from '../src/engine.ts';
 import type { Command, GameState, PlayerId } from '../src/engine.ts';
-import { FINISHED_GRACE_MS, JOIN_ERROR, MatchRoom } from '../src/match-room.ts';
+import { FINISHED_GRACE_MS, JOIN_ERROR, MAX_DISPLAY_NAME_LENGTH, MAX_MESSAGES_PER_SECOND, MatchRoom, sanitizeDisplayName } from '../src/match-room.ts';
 import type { Envelope } from '../src/messages.ts';
 
 interface Sent {
@@ -339,4 +339,43 @@ test('adapter (C-2): WELCOME is always the first message a joining client receiv
     assert.equal(c.outbox[1]!.type, 'VIEW');
     assert.equal(c.outbox.filter((m) => m.type === 'WELCOME').length, 1);
   }
+});
+
+test('adapter (C-3): displayName is sanitised at the boundary — trim, strip control characters, cap at 24 UTF-16 code units, "Player" fallback', () => {
+  assert.equal(MAX_DISPLAY_NAME_LENGTH, 24);
+  assert.equal(sanitizeDisplayName('  Maya  '), 'Maya');
+  assert.equal(sanitizeDisplayName('Ma\u0000y\u001Fa\u007F\u0085'), 'Maya', 'C0/C1 control characters removed');
+  assert.equal(sanitizeDisplayName('   '), 'Player');
+  assert.equal(sanitizeDisplayName('\t\n\u0000'), 'Player');
+  assert.equal(sanitizeDisplayName(''), 'Player');
+  assert.equal(sanitizeDisplayName(undefined), 'Player');
+  assert.equal(sanitizeDisplayName(42), 'Player');
+  const long = 'x'.repeat(5000);
+  assert.equal(sanitizeDisplayName(long), 'x'.repeat(24));
+  assert.equal(sanitizeDisplayName('abcdefghijklmnopqrstuvw xyz'), 'abcdefghijklmnopqrstuvw', 'trimmed again after truncation');
+  assert.equal(sanitizeDisplayName('Zoë 🚀 rocket ship name!!'), 'Zoë 🚀 rocket ship name!', '24 UTF-16 code units, emoji kept (no policy beyond the lock)');
+  assert.equal(sanitizeDisplayName('Zoë 🚀 rocket ship name!!').length, 24);
+});
+
+test('adapter (C-3): oversized / control / blank names never reach presence, MatchConfig (GameState) or the replay record; rate limit is 30/s', () => {
+  const r = room();
+  assert.equal(r.maxMessagesPerSecond, MAX_MESSAGES_PER_SECOND);
+  assert.equal(r.maxMessagesPerSecond, 30);
+  const raw = 'A'.repeat(5000);
+  const clients = [fakeClient('s1'), fakeClient('s2'), fakeClient('s3')];
+  r.onJoin(clients[0]!, { displayName: raw });
+  r.onJoin(clients[1]!, { displayName: 'Ra\u0000vi\u001F' });
+  r.onJoin(clients[2]!, { displayName: '   ' });
+  const presence = envelope(clients[2]!).presence.players;
+  assert.equal(presence['p1']!.displayName, 'A'.repeat(24));
+  assert.equal(presence['p2']!.displayName, 'Ravi');
+  assert.equal(presence['p3']!.displayName, 'Player');
+  startMatch(r, clients);
+  const cfg = envelope(clients[0]!).playerView!.state.config.players;
+  assert.deepEqual(cfg.map((p) => p.displayName), ['A'.repeat(24), 'Ravi', 'Player'], 'sanitised names are what entered GameState');
+  for (const c of clients) assert.ok(!JSON.stringify(c.outbox).includes(raw), 'the raw oversized name never crossed the boundary');
+  // Finish and check the replay record too.
+  for (let i = 0; i < 400 && r.session.roomPhase === 'playing'; i++) r.fake.advance(20_000);
+  const record = JSON.stringify(r.session.record());
+  assert.ok(!record.includes(raw) && record.includes('A'.repeat(24)) && record.includes('"Ravi"') && record.includes('"Player"'));
 });

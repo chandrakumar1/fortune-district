@@ -135,13 +135,13 @@ Outputs are aggregate metrics (turn counts, match "duration" in turn-seconds, ne
 
 ---
 
-## 5. Server (Phase 3 — boundaries only)
+## 5. Server (Phase 3 — as shipped; see [ADR-0005](adr/0005-server-transport-and-sessions.md) and [SERVER_PROTOCOL.md](SERVER_PROTOCOL.md))
 
-- Colyseus room per match. The room owns the **authoritative `GameState`** and is the only place `applyCommand` runs for a live match.
-- Client messages are validated *by the engine* (a client sending an illegal command gets a `RuleViolation`, not a crash).
-- Room broadcasts `PlayerView`s (never raw state) after each accepted command.
-- Room runs the 20 s / 10 s timers and injects `TURN_TIMED_OUT` / `CLOSE_AUCTION`.
-- Colyseus `@colyseus/schema` is used only as a **transport encoding of `PlayerView`**; it is not the source of truth and the engine does not import it. This keeps the engine free of Colyseus and lets the simulator skip schema entirely.
+- Colyseus room per match. A transport-agnostic **`MatchSession`** owns the **authoritative `GameState`** and is the only place `applyCommand` runs for a live match; the Colyseus room (`MatchRoom`) is a thin adapter around it.
+- Client messages are validated *by the engine* (a client sending an illegal command gets a `RuleViolation`, returned to that client as `REJECTED`, never a crash).
+- After each accepted command the session sends every connected seat **its own `PlayerView`** (`projectForPlayer`) inside a `{ playerView, presence, deadline }` envelope, as a per-client message. There is **no shared Colyseus Schema state and no broadcast** of game state (decision D1); `@colyseus/schema` is installed only as a peer dependency of core. The engine does not import Colyseus.
+- The session runs the 20 s / 10 s timers on an injectable clock and injects `TURN_TIMED_OUT` / `CLOSE_AUCTION` as host commands; presence, deadlines, lobby/ready state, rejoin tokens and the accepted command log live outside `GameState`.
+- Reconnection uses the server's own rejoin tokens (`joinById(roomId, { rejoinToken })`); seats stay reserved and timers keep running while a player is disconnected; a running room is private and unlocked, and is disposed 60 s after the match ends.
 
 ---
 

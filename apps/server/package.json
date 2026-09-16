@@ -6,6 +6,7 @@
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
+    "start": "node --no-warnings src/index.ts",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test test/*.test.ts",
     "syntax-check": "for f in src/*.ts test/*.ts; do node --check \"$f\" || exit 1; done"

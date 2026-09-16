@@ -29,7 +29,7 @@ Status legend: **Closed** — resolved by the Paper Playtest Kit (14 Sep 2026) a
 | Q-19 | P3 | Scope | Definitions of v1.1 Exchange window and v2 deal-making. | Open (out of scope). |
 | Q-20 | P2 | Match | Any early-end conditions before round 12? | **Closed** — "No early ending. The match ends after Round 12. Every player receives exactly 12 turns." (GD §8). |
 | Q-21 | P2 | Economy | Confirm ₵ is integer-only. | **Closed** — integers; round down at the end of every calculation (global convention). |
-| Q-22 | P3 | Server | Disconnect / AFK handling. | Open (server concern). |
+| Q-22 | P3 | Server | Disconnect / AFK handling. | **Closed** (16 Sep 2026, design owner; implemented in `apps/server`, [ADR-0005](adr/0005-server-transport-and-sessions.md)) — a disconnected player's seat stays reserved until the match ends; the match never pauses; timers keep running and expire under the normal rules; the player can rejoin with their rejoin token; no inactivity-based match disposal. Not a gameplay rule: `GameState` is unaffected. |
 
 ## Engine readings
 

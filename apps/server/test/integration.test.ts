@@ -16,7 +16,7 @@ import type { Room as SdkRoom } from '@colyseus/sdk';
 import { FakeClock } from '../src/clock.ts';
 import { applyCommand, createInitialState, hashState, legalCommands, projectForPlayer } from '../src/engine.ts';
 import type { Command, GameState, PlayerId } from '../src/engine.ts';
-import { FINISHED_GRACE_MS, JOIN_ERROR, MatchRoom } from '../src/match-room.ts';
+import { FINISHED_GRACE_MS, JOIN_ERROR, MAX_MESSAGES_PER_SECOND, MatchRoom } from '../src/match-room.ts';
 import type { Envelope } from '../src/messages.ts';
 import { replayRecord } from '../src/replay.ts';
 import type { ReplayRecord } from '../src/replay.ts';
@@ -466,6 +466,38 @@ test('L. concurrency over real sockets: conflicting commands, simultaneous bids,
   assert.equal(lastView(winner)!.playerView!.viewer, victim.playerId);
   for (const p of peers.filter((x) => x !== victim)) await p.room.leave(true);
   await winner.room.leave(true);
+});
+
+test('M. C-3: oversized displayName is capped over the real matchmaking path; rate-limited client is closed, others unaffected, rejoin by token works', async () => {
+  const raw = 'N'.repeat(5000);
+  const a = await join(raw);
+  const b = await join('Ravi');
+  assert.equal(a.room.roomId, b.room.roomId);
+  await nextView(b, 0);
+  assert.equal(lastView(b)!.presence.players['p1']!.displayName, 'N'.repeat(24), 'capped name in presence over the wire');
+  assert.ok(!JSON.stringify(b.inbox).includes(raw) && !JSON.stringify(a.inbox).includes(raw), 'raw name never delivered');
+  await startMatch([a, b]);
+  assert.deepEqual(lastView(b)!.playerView!.state.config.players.map((p) => p.displayName), ['N'.repeat(24), 'Ravi']);
+
+  // Rate limit: a burst well above 30 messages within one second closes the offender only.
+  const local = matchMaker.getLocalRoomById(a.room.roomId) as TestMatchRoom;
+  assert.equal(local.maxMessagesPerSecond, MAX_MESSAGES_PER_SECOND);
+  const bInbox = b.inbox.length;
+  const commandsBefore = local.session.commandCount;
+  for (let i = 0; i < MAX_MESSAGES_PER_SECOND * 2; i++) a.room.send('GET_REPLAY');
+  await waitFor(() => (a.leaves.length > 0 ? true : undefined), 'rate-limited client closed by the server');
+  await sleep(50);
+  assert.equal(b.leaves.length, 0, 'the other client stays connected');
+  assert.equal(local.session.commandCount, commandsBefore, 'no engine command was produced by the burst');
+  await waitFor(() => (lastView(b)!.presence.players[a.playerId]!.connected === false ? true : undefined), 'presence shows the offender disconnected');
+  assert.ok(b.inbox.length > bInbox, 'the other client kept receiving envelopes');
+  // The offender's seat is reserved; it rejoins with its token like any dropped player.
+  const back = await joinById(a.room.roomId, { rejoinToken: a.token });
+  const v = await nextView(back, 0);
+  assert.equal(v.playerView!.viewer, a.playerId);
+  assert.equal(v.presence.players[a.playerId]!.connected, true);
+  await back.room.leave(true);
+  await b.room.leave(true);
 });
 
 test('Z. shutdown: the in-process server stops cleanly', async () => {

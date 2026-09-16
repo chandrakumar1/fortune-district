@@ -16,7 +16,7 @@ Pure, deterministic rules engine for Fortune District v0.1.
 
 ## Status
 
-**Phase 0** — `src/constants.ts` (spec parameters) and `src/types.ts` (state / command / event contracts) only. No logic.
+**Phase 1 complete — frozen.** Full v0.1 rules engine (`createInitialState`, `applyCommand`, `legalCommands`, `whoseDecision`, `computeNetWorth`, `projectForPlayer`, `hashState`, PRNG), 66 acceptance tests, consumed unchanged by the simulator, the hot-seat prototype and the Colyseus server. Rule changes require a design-owner decision recorded in GAME_DESIGN first.
 
 ## Checks
 
