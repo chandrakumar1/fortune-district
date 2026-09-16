@@ -14,7 +14,7 @@ import type { Client } from '@colyseus/core';
 import { FakeClock } from '../src/clock.ts';
 import { applyCommand, createInitialState, legalCommands, projectForPlayer } from '../src/engine.ts';
 import type { Command, GameState, PlayerId } from '../src/engine.ts';
-import { FINISHED_GRACE_MS, MatchRoom } from '../src/match-room.ts';
+import { FINISHED_GRACE_MS, JOIN_ERROR, MatchRoom } from '../src/match-room.ts';
 import type { Envelope } from '../src/messages.ts';
 
 interface Sent {
@@ -47,9 +47,12 @@ class TestRoom extends MatchRoom {
 
 function room(seed = 4242): TestRoom {
   const r = new TestRoom();
+  // Standalone rooms have no matchmaker listing; give setPrivate() a minimal one so its effect is observable.
+  (r as unknown as { _listing: { private: boolean } })._listing = { private: false };
   r.onCreate({ seed });
   return r;
 }
+const isPrivate = (r: TestRoom) => (r as unknown as { _listing: { private: boolean } })._listing.private;
 
 function lastOf(c: FakeClient, type: string): Sent | undefined {
   return [...c.outbox].reverse().find((s) => s.type === type);
@@ -108,7 +111,7 @@ test('adapter: room creation, joins seat players through MatchSession, WELCOME (
   }
   // A fifth join is refused by MatchSession → ServerError; nothing is registered.
   seatAll(r, ['Ana']);
-  assert.throws(() => r.onJoin(fakeClient('s9'), { displayName: 'Zed' }), /Room is full/);
+  assert.throws(() => r.onJoin(fakeClient('s9'), { displayName: 'Zed' }), (e: { code: number; message: string }) => e.code === JOIN_ERROR.ROOM_FULL && /Room is full/.test(e.message));
 });
 
 test('adapter: creator/ready/start flow; envelopes carry each recipient\'s own projection; the room never sets Colyseus state', () => {
@@ -230,8 +233,8 @@ test('adapter: drop reserves the seat, nothing is sent to the absent client, rej
   assert.equal(gone.outbox.length, goneCount);
   assert.ok(r.session.commandCount >= 2);
 
-  assert.throws(() => r.onJoin(fakeClient('s9'), { rejoinToken: 'nope' }), /Rejoin refused/);
-  assert.throws(() => r.onJoin(fakeClient('s9'), { displayName: 'Late' }), /already started/);
+  assert.throws(() => r.onJoin(fakeClient('s9'), { rejoinToken: 'nope' }), (e: { code: number }) => e.code === JOIN_ERROR.REJOIN_REFUSED);
+  assert.throws(() => r.onJoin(fakeClient('s9'), { displayName: 'Late' }), (e: { code: number }) => e.code === JOIN_ERROR.MATCH_STARTED);
   const back = fakeClient('s7');
   r.onJoin(back, { rejoinToken: token });
   assert.equal(r.session.playerOf('s7'), 'p3');
@@ -242,7 +245,7 @@ test('adapter: drop reserves the seat, nothing is sent to the absent client, rej
   assert.ok(env.deadline && env.deadline.endsAt > r.fake.now(), 'live deadline delivered');
   assert.equal(env.deadline!.serverNow, r.session.deadline!.serverNow);
   // The old client id no longer maps to anything; the same token cannot be used by a second client concurrently.
-  assert.throws(() => r.onJoin(fakeClient('s8'), { rejoinToken: token }), /Rejoin refused/);
+  assert.throws(() => r.onJoin(fakeClient('s8'), { rejoinToken: token }), (e: { code: number }) => e.code === JOIN_ERROR.REJOIN_REFUSED);
   r.handleClientMessage(gone, 'COMMAND', { command: { type: 'ADVANCE' } });
   assert.equal(gone.outbox.length, goneCount, 'messages from a dropped client id are ignored');
 });
@@ -294,3 +297,46 @@ function legalFor(cl: FakeClient, id: PlayerId): Command[] {
   const patched = { ...st, rng: { seed: 0, counter: 0 }, auction: st.auction ? { ...st.auction, bids: st.auction.myBid === null ? {} : { [id]: st.auction.myBid } } : null } as unknown as GameState;
   return [...legalCommands(patched, id)];
 }
+
+test('adapter (C-2): START makes the room private and non-auto-disposing without locking; GET_REPLAY is refused until finished; error codes are application-level', () => {
+  const r = room();
+  assert.equal(r.autoDispose, true);
+  assert.equal(isPrivate(r), false);
+  const clients = seatAll(r, ['Maya', 'Ravi']);
+  // Lobby: replay refused (nothing to replay yet), to the requester only.
+  r.handleClientMessage(clients[1]!, 'GET_REPLAY', {});
+  assert.equal((lastOf(clients[1]!, 'REJECTED')!.message as { code: string; commandType: string }).commandType, 'GET_REPLAY');
+  assert.equal(lastOf(clients[0]!, 'REJECTED'), undefined);
+  startMatch(r, clients);
+  assert.equal(r.autoDispose, false, 'K-1: Colyseus must not dispose an empty running match');
+  assert.equal(isPrivate(r), true, 'hidden from joinOrCreate/join');
+  assert.equal(r.locked, false, 'never locked: joinById must keep working for rejoin');
+  // Playing: replay refused; no REPLAY message ever emitted.
+  r.handleClientMessage(clients[0]!, 'GET_REPLAY', {});
+  assert.equal((lastOf(clients[0]!, 'REJECTED')!.message as { code: string }).code, 'WRONG_ROOM_PHASE');
+  assert.ok(!clients.some((c) => c.outbox.some((m) => m.type === 'REPLAY')));
+  assert.ok(JOIN_ERROR.REJOIN_REFUSED > 4999 && JOIN_ERROR.ROOM_FULL > 4999 && JOIN_ERROR.MATCH_STARTED > 4999, 'codes sit above Colyseus CloseCode (4xxx) and ErrorCode (5xx) ranges');
+});
+
+test('adapter (C-2): a match that finishes with nobody connected still schedules the grace disposal', () => {
+  const r = room();
+  const clients = seatAll(r, ['Maya', 'Ravi']);
+  startMatch(r, clients);
+  for (const c of clients) r.onDrop(c);
+  assert.equal(r.session.seats.length, 2, 'seats reserved');
+  for (let i = 0; i < 400 && r.session.roomPhase === 'playing'; i++) r.fake.advance(20_000);
+  assert.equal(r.session.roomPhase, 'finished');
+  assert.equal(r.disconnected, 0);
+  r.fake.advance(FINISHED_GRACE_MS);
+  assert.equal(r.disconnected, 1, 'grace disposal armed even though no envelope could be delivered');
+});
+
+test('adapter (C-2): WELCOME is always the first message a joining client receives, then its lobby VIEW', () => {
+  const r = room();
+  const clients = seatAll(r, ['Maya', 'Ravi', 'Lee']);
+  for (const c of clients) {
+    assert.equal(c.outbox[0]!.type, 'WELCOME');
+    assert.equal(c.outbox[1]!.type, 'VIEW');
+    assert.equal(c.outbox.filter((m) => m.type === 'WELCOME').length, 1);
+  }
+});

@@ -11,14 +11,14 @@
  * Timers live in MatchSession's injected Clock, not in Colyseus.
  */
 
-import { Room, ServerError } from '@colyseus/core';
+import { ErrorCode, Room, ServerError } from '@colyseus/core';
 import type { Client } from '@colyseus/core';
 
 import { RealClock } from './clock.ts';
 import type { Clock } from './clock.ts';
 import type { PlayerId } from './engine.ts';
 import { MatchSession } from './match-session.ts';
-import type { ServerMessage, WelcomeMessage } from './messages.ts';
+import type { RejectedMessage, ServerMessage, WelcomeMessage } from './messages.ts';
 
 /** Room creation options. `seed` is honoured only outside production (D5). */
 export interface MatchRoomOptions {
@@ -34,8 +34,25 @@ export interface JoinOptions {
 /** Client → server message types accepted as Colyseus message types. */
 const CLIENT_TYPES = new Set(['READY', 'START', 'COMMAND', 'NO_BID', 'GET_REPLAY']);
 
-/** D6: the room closes this long after the match finishes (or earlier if everyone leaves). */
+/** D6: the room closes this long after the match finishes. */
 export const FINISHED_GRACE_MS = 60_000;
+
+/**
+ * Join refusals travel to the client as the ServerError's code. Colyseus reserves
+ * 5xx (`ErrorCode`) and 4xxx (`CloseCode`); ours sit above both so they can never
+ * be mistaken for a transport close code (the previous 4001/4002 collided with
+ * CloseCode.SERVER_SHUTDOWN / WITH_ERROR).
+ */
+export const JOIN_ERROR = {
+  /** Generic application failure, as Colyseus itself labels onJoin exceptions. */
+  APPLICATION: ErrorCode.APPLICATION_ERROR,
+  /** Rejoin token unknown, revoked, or its seat is still bound to a live client. */
+  REJOIN_REFUSED: 5001,
+  /** The lobby is full. */
+  ROOM_FULL: 5002,
+  /** The match has started; only a rejoin token can enter. */
+  MATCH_STARTED: 5003,
+} as const;
 
 let roomCounter = 0;
 
@@ -44,6 +61,8 @@ export class MatchRoom extends Room {
   session!: MatchSession;
 
   readonly #clients = new Map<string, Client>();
+  /** Messages for a client that is still joining: held until its WELCOME has gone out, so WELCOME is always first. */
+  readonly #held = new Map<string, ServerMessage[]>();
   #gameClock!: Clock;
   #finishScheduled = false;
 
@@ -63,9 +82,21 @@ export class MatchRoom extends Room {
     this.#gameClock = this.createClock();
     const seed = this.seedAllowed() && typeof options.seed === 'number' && Number.isInteger(options.seed) ? options.seed : undefined;
     const matchId = this.roomId ?? `match-${++roomCounter}`;
+    // The session's timers run through this wrapper so the adapter observes every
+    // state change the session makes on its own (timeouts can finish a match with
+    // nobody connected, when no envelope would ever be delivered).
+    const observed: Clock = {
+      now: () => this.#gameClock.now(),
+      setTimeout: (fn, ms) =>
+        this.#gameClock.setTimeout(() => {
+          fn();
+          this.#afterSessionActivity();
+        }, ms),
+      clearTimeout: (h) => this.#gameClock.clearTimeout(h),
+    };
     this.session = new MatchSession({
       matchId,
-      clock: this.#gameClock,
+      clock: observed,
       sink: (to, message) => this.deliver(to, message),
       ...(seed !== undefined ? { seed } : {}),
     });
@@ -87,17 +118,24 @@ export class MatchRoom extends Room {
       const playerId = this.session.rejoin(client.sessionId, token);
       if (playerId === null) {
         this.#clients.delete(client.sessionId);
-        throw new ServerError(4001, 'Rejoin refused.');
+        throw new ServerError(JOIN_ERROR.REJOIN_REFUSED, 'Rejoin refused.');
       }
       return;
     }
+    // Hold this client's messages until WELCOME (the token) has been sent, so WELCOME is always its first message.
+    this.#held.set(client.sessionId, []);
     const result = this.session.join(client.sessionId, typeof options.displayName === 'string' ? options.displayName : 'Player');
     if (!result.ok) {
       this.#clients.delete(client.sessionId);
-      throw new ServerError(4002, result.reason === 'FULL' ? 'Room is full.' : 'The match has already started; use your rejoin token.');
+      this.#held.delete(client.sessionId);
+      if (result.reason === 'FULL') throw new ServerError(JOIN_ERROR.ROOM_FULL, 'Room is full.');
+      throw new ServerError(JOIN_ERROR.MATCH_STARTED, 'The match has already started; use your rejoin token.');
     }
     const welcome: WelcomeMessage = { type: 'WELCOME', playerId: result.playerId, rejoinToken: result.token };
     client.send('WELCOME', welcome); // the only message that ever carries the token: to this client, once
+    const held = this.#held.get(client.sessionId) ?? [];
+    this.#held.delete(client.sessionId);
+    for (const m of held) client.send(m.type, m);
   }
 
   /** Unconsented disconnect: the seat is reserved by MatchSession; timers keep running. Rejoin is by our own token. */
@@ -122,7 +160,46 @@ export class MatchRoom extends Room {
   handleClientMessage(client: Client, type: string, message: unknown): void {
     const fields = typeof message === 'object' && message !== null ? (message as Record<string, unknown>) : {};
     const raw = CLIENT_TYPES.has(type) ? { ...fields, type } : { type };
+    // K-3: the replay record (which carries the seed) is available only once the match is finished.
+    if (type === 'GET_REPLAY' && this.session.roomPhase !== 'finished') {
+      const playerId = this.session.playerOf(client.sessionId);
+      if (playerId !== null) client.send('REJECTED', { type: 'REJECTED', commandType: 'GET_REPLAY', code: 'WRONG_ROOM_PHASE', message: 'The replay is available once the match has finished.' } satisfies RejectedMessage);
+      return;
+    }
     this.session.handle(client.sessionId, raw);
+    this.#afterSessionActivity();
+  }
+
+  #started = false;
+
+  /**
+   * Called after every client message and every session timer callback — the
+   * only two ways the session's room phase can change.
+   *
+   * Lobby → playing (K-1, audit E): hide the room from joinOrCreate/join so
+   * newcomers get a fresh lobby, and stop Colyseus from disposing the room
+   * when every player is disconnected — seats and rejoin tokens stay valid
+   * until the match finishes. lock() is deliberately NOT called: joinById
+   * refuses locked rooms and our rejoin-token flow depends on it.
+   *
+   * Playing → finished (D6): arm the 60 s grace, after which the room
+   * disconnects everyone and disposes — whether or not anyone is connected.
+   */
+  #afterSessionActivity(): void {
+    const phase = this.session.roomPhase;
+    if (!this.#started && phase !== 'lobby') {
+      this.#started = true;
+      this.autoDispose = false;
+      void this.setPrivate(true).catch(() => {
+        /* listing unavailable (standalone room in tests): nothing to hide from */
+      });
+    }
+    if (phase === 'finished' && !this.#finishScheduled) {
+      this.#finishScheduled = true;
+      this.#gameClock.setTimeout(() => {
+        void this.disconnect();
+      }, FINISHED_GRACE_MS);
+    }
   }
 
   /** Deliver one session message to the single client currently bound to that seat. */
@@ -131,18 +208,18 @@ export class MatchRoom extends Room {
     if (!seat || seat.clientId === null) return;
     const client = this.#clients.get(seat.clientId);
     if (!client) return;
-    client.send(message.type, message);
-    if (this.session.roomPhase === 'finished' && !this.#finishScheduled) {
-      this.#finishScheduled = true;
-      this.#gameClock.setTimeout(() => {
-        void this.disconnect();
-      }, FINISHED_GRACE_MS);
+    const held = this.#held.get(seat.clientId);
+    if (held) {
+      held.push(message);
+      return;
     }
+    client.send(message.type, message);
   }
 
   #unbind(client: Client): void {
     if (!this.#clients.has(client.sessionId)) return;
     this.#clients.delete(client.sessionId);
+    this.#held.delete(client.sessionId);
     this.session.leave(client.sessionId);
   }
 }
