@@ -61,5 +61,9 @@ test('guards: MatchSession has no Colyseus import; the engine package still has 
   const enginePkg = JSON.parse(readFileSync(join(repo, 'packages', 'engine', 'package.json'), 'utf8')) as { dependencies?: unknown };
   assert.equal(enginePkg.dependencies, undefined);
   const serverPkg = JSON.parse(readFileSync(join(repo, 'apps', 'server', 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
-  assert.deepEqual(Object.keys(serverPkg.dependencies).sort(), ['@colyseus/core', '@colyseus/schema', '@colyseus/ws-transport']);
+  // express@5.2.1 is present ONLY because @colyseus/ws-transport@0.18.2 imports it unconditionally at module load
+  // (declared optional peer, eager import). Our bootstrap never passes `express` to Server; no code here imports it.
+  assert.deepEqual(Object.keys(serverPkg.dependencies).sort(), ['@colyseus/core', '@colyseus/schema', '@colyseus/ws-transport', 'express']);
+  assert.equal(serverPkg.dependencies['express'], '5.2.1');
+  for (const { name, text } of sources()) assert.ok(!/from ['"]express['"]/.test(text), `${name} must not import express`);
 });

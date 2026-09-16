@@ -1,0 +1,296 @@
+/**
+ * Focused adapter tests (Stage C-1): MatchRoom driven directly with fake
+ * Colyseus clients — no transport, no matchmaker. Everything the adapter is
+ * responsible for is checked at its boundary: seat mapping, forwarding,
+ * per-client delivery, rejection routing, token/rejoin handling, and that
+ * nothing authoritative ever reaches a client.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import type { Client } from '@colyseus/core';
+
+import { FakeClock } from '../src/clock.ts';
+import { applyCommand, createInitialState, legalCommands, projectForPlayer } from '../src/engine.ts';
+import type { Command, GameState, PlayerId } from '../src/engine.ts';
+import { FINISHED_GRACE_MS, MatchRoom } from '../src/match-room.ts';
+import type { Envelope } from '../src/messages.ts';
+
+interface Sent {
+  readonly type: string;
+  readonly message: unknown;
+}
+
+interface FakeClient extends Client {
+  readonly outbox: Sent[];
+}
+
+function fakeClient(sessionId: string): FakeClient {
+  const outbox: Sent[] = [];
+  return { sessionId, outbox, send: (type: string | number, message?: unknown) => outbox.push({ type: String(type), message }) } as unknown as FakeClient;
+}
+
+/** Test room: FakeClock injected, seeds allowed, disconnect() recorded instead of executed. */
+class TestRoom extends MatchRoom {
+  // Named `fake`, not `clock`: Room has its own `clock` (ClockTimer) used for auto-dispose, which must not be shadowed.
+  readonly fake = new FakeClock(5_000_000);
+  disconnected = 0;
+  protected override createClock() {
+    return this.fake;
+  }
+  override disconnect(): Promise<void> {
+    this.disconnected++;
+    return Promise.resolve();
+  }
+}
+
+function room(seed = 4242): TestRoom {
+  const r = new TestRoom();
+  r.onCreate({ seed });
+  return r;
+}
+
+function lastOf(c: FakeClient, type: string): Sent | undefined {
+  return [...c.outbox].reverse().find((s) => s.type === type);
+}
+function envelope(c: FakeClient): Envelope {
+  return (lastOf(c, 'VIEW')!.message as { envelope: Envelope }).envelope;
+}
+function welcome(c: FakeClient): { playerId: PlayerId; rejoinToken: string } {
+  return lastOf(c, 'WELCOME')!.message as { playerId: PlayerId; rejoinToken: string };
+}
+
+function seatAll(r: TestRoom, names: string[]): FakeClient[] {
+  return names.map((n, i) => {
+    const c = fakeClient(`s${i + 1}`);
+    r.onJoin(c, { displayName: n });
+    return c;
+  });
+}
+
+function startMatch(r: TestRoom, clients: FakeClient[]): void {
+  for (const c of clients) r.handleClientMessage(c, 'READY', { ready: true });
+  r.handleClientMessage(clients[0]!, 'START', {});
+  assert.equal(r.session.roomPhase, 'playing');
+}
+
+/** The authoritative state, reachable in tests only through the engine's own projection of what the room sent plus legality queries. */
+function activePlayer(env: Envelope): PlayerId {
+  const p = env.playerView!.state.phase;
+  assert.equal(p.kind, 'turn');
+  return p.kind === 'turn' ? p.activePlayer : '';
+}
+
+test('adapter: room creation, joins seat players through MatchSession, WELCOME (with token) goes only to the joiner, VIEW envelopes are per-client', () => {
+  const r = room();
+  assert.equal(r.maxClients, 4);
+  assert.equal(r.session.roomPhase, 'lobby');
+  const [a, b, c] = seatAll(r, ['Maya', 'Ravi', 'Lee']);
+  assert.deepEqual([welcome(a!).playerId, welcome(b!).playerId, welcome(c!).playerId], ['p1', 'p2', 'p3']);
+  assert.equal(r.session.creator, 'p1');
+  // Tokens: only in each client's own WELCOME, nowhere else.
+  for (const cl of [a!, b!, c!]) {
+    const mine = welcome(cl).rejoinToken;
+    assert.ok(mine.length >= 40);
+    for (const other of [a!, b!, c!]) {
+      const text = JSON.stringify(other.outbox.filter((s) => s.type !== 'WELCOME'));
+      assert.ok(!text.includes(mine), 'token appears only in WELCOME');
+      if (other !== cl) assert.ok(!JSON.stringify(other.outbox).includes(mine), 'token never sent to another client');
+    }
+  }
+  // Every client received a lobby VIEW naming all three; playerView null before start.
+  for (const cl of [a!, b!, c!]) {
+    const env = envelope(cl);
+    assert.equal(env.playerView, null);
+    assert.deepEqual(Object.keys(env.presence.players), ['p1', 'p2', 'p3']);
+    assert.equal(env.deadline, null);
+  }
+  // A fifth join is refused by MatchSession → ServerError; nothing is registered.
+  seatAll(r, ['Ana']);
+  assert.throws(() => r.onJoin(fakeClient('s9'), { displayName: 'Zed' }), /Room is full/);
+});
+
+test('adapter: creator/ready/start flow; envelopes carry each recipient\'s own projection; the room never sets Colyseus state', () => {
+  const r = room();
+  const clients = seatAll(r, ['Maya', 'Ravi', 'Lee']);
+  r.handleClientMessage(clients[1]!, 'START', {});
+  assert.equal((lastOf(clients[1]!, 'REJECTED')!.message as { code: string }).code, 'NOT_CREATOR');
+  assert.equal(lastOf(clients[0]!, 'REJECTED'), undefined, 'rejection went to the sender only');
+  startMatch(r, clients);
+  assert.equal(r.state, undefined, 'no Colyseus state — nothing is broadcast as shared state');
+  for (const [i, cl] of clients.entries()) {
+    const env = envelope(cl);
+    assert.equal(env.playerView!.viewer, `p${i + 1}`);
+    assert.equal(env.presence.phase, 'playing');
+    assert.equal(env.deadline!.kind, 'turn');
+    assert.equal(env.deadline!.totalMs, 20_000);
+    assert.ok(!('rng' in env.playerView!.state), 'rng never leaves the session');
+  }
+});
+
+test('adapter: client messages are forwarded to MatchSession; REJECTED reaches only the requester; no VIEW is emitted for a refused command', () => {
+  const r = room();
+  const clients = seatAll(r, ['Maya', 'Ravi']);
+  startMatch(r, clients);
+  const active = activePlayer(envelope(clients[0]!));
+  const idle = active === 'p1' ? clients[1]! : clients[0]!;
+  const actor = active === 'p1' ? clients[0]! : clients[1]!;
+  const before = clients.map((c) => c.outbox.length);
+  r.handleClientMessage(idle, 'COMMAND', { command: { type: 'ADVANCE' } });
+  assert.equal((lastOf(idle, 'REJECTED')!.message as { code: string }).code, 'NOT_YOUR_TURN');
+  assert.equal(actor.outbox.length, before[clients.indexOf(actor)], 'the other client received nothing');
+  assert.equal(idle.outbox.length - before[clients.indexOf(idle)]!, 1);
+  // Host-only and malformed messages via the adapter.
+  r.handleClientMessage(actor, 'COMMAND', { command: { type: 'CLOSE_AUCTION', by: 'host' } });
+  assert.equal((lastOf(actor, 'REJECTED')!.message as { code: string }).code, 'HOST_ONLY');
+  r.handleClientMessage(actor, 'BOGUS', { anything: 1 });
+  assert.equal((lastOf(actor, 'REJECTED')!.message as { code: string }).code, 'MALFORMED');
+  // A legal command is accepted and produces one VIEW per connected client.
+  const counts = clients.map((c) => c.outbox.filter((s) => s.type === 'VIEW').length);
+  r.handleClientMessage(actor, 'COMMAND', { command: { type: 'ADVANCE' } });
+  for (const [i, cl] of clients.entries()) assert.equal(cl.outbox.filter((s) => s.type === 'VIEW').length, counts[i]! + 1);
+  assert.equal(r.session.commandCount, 2, 'START_MATCH + ADVANCE');
+});
+
+test('adapter: sealed bids — a client never receives another player\'s bid; each VIEW equals projectForPlayer for that recipient', () => {
+  const r = room(77);
+  const clients = seatAll(r, ['Maya', 'Ravi', 'Lee', 'Ana']);
+  startMatch(r, clients);
+  const byId: Record<PlayerId, FakeClient> = { p1: clients[0]!, p2: clients[1]!, p3: clients[2]!, p4: clients[3]! };
+  // A counting reducer is not available through the adapter; recover the authoritative state via the session's own hash and projections:
+  // we drive with legal commands read from each recipient's projection (a real client can do no more).
+  let checked = 0;
+  const myBids: Record<PlayerId, number | null> = { p1: null, p2: null, p3: null, p4: null };
+  for (let i = 0; i < 3000 && r.session.roomPhase === 'playing'; i++) {
+    const env = envelope(clients[0]!);
+    const st = env.playerView!.state;
+    if (st.phase.kind === 'auction' && st.auction) {
+      // Bid one at a time using each bidder's own projection; after each bid, verify nobody sees anyone else's amount.
+      const pending = st.auction.eligible.find((id) => {
+        const mine = envelope(byId[id]!).playerView!.state.auction;
+        return mine !== null && mine.myBid === null && legalFor(byId[id]!, id).some((c) => c.type === 'SUBMIT_SEALED_BID');
+      });
+      if (!pending) {
+        r.fake.advance(10_000);
+        for (const id of Object.keys(myBids)) myBids[id] = null;
+        continue;
+      }
+      const bid = legalFor(byId[pending]!, pending).find((c) => c.type === 'SUBMIT_SEALED_BID')!;
+      const amount = (bid as { amount: number }).amount;
+      r.handleClientMessage(byId[pending]!, 'COMMAND', { command: strip(bid) });
+      const after = envelope(byId[pending]!).playerView!.state;
+      if (after.phase.kind === 'auction' && after.auction) {
+        myBids[pending] = amount;
+        for (const id of after.auction.eligible) {
+          if (id === pending) continue;
+          const other: Envelope['playerView'] = envelope(byId[id]!).playerView;
+          assert.ok(other);
+          assert.equal(other.state.auction!.myBid, myBids[id], `${id} sees only its own bid (not ${pending}'s)`);
+          assert.ok(!('bids' in other.state.auction!));
+          const openedSeq = [...other.state.eventLog].reverse().find((e) => e.type === 'AUCTION_OPENED')!.seq;
+          const live = JSON.stringify({ auction: other.state.auction, since: other.state.eventLog.filter((e: { seq: number }) => e.seq >= openedSeq) });
+          assert.ok(!live.includes(`"${pending}":${amount}`) && !live.includes(`"amount":${amount}`), `foreign bid leaked to ${id}`);
+          checked++;
+        }
+      }
+      continue;
+    }
+    if (st.phase.kind !== 'turn') break;
+    for (const id of Object.keys(myBids)) myBids[id] = null;
+    const p = st.phase.activePlayer;
+    const legal = legalFor(byId[p]!, p);
+    const pick = legal.find((c) => c.type === 'ADVANCE') ?? legal.find((c) => c.type === 'DECLINE_PROPERTY') ?? legal.find((c) => c.type === 'END_TURN')!;
+    r.handleClientMessage(byId[p]!, 'COMMAND', { command: strip(pick) });
+  }
+  assert.ok(checked > 20, `foreign-bid checks performed: ${checked}`);
+  assert.equal(r.session.roomPhase, 'finished');
+  // Cross-check: the last VIEW of every client is exactly the engine projection of the final state (replay-recovered).
+  const rec = r.session.record()!;
+  let s: GameState = createInitialState({ matchId: rec.matchId, seed: rec.seed, players: rec.players });
+  for (const c of rec.commands) {
+    const res = applyCommand(s, c);
+    assert.ok(res.ok);
+    s = res.state;
+  }
+  for (const [id, cl] of Object.entries(byId)) assert.deepEqual(envelope(cl).playerView, projectForPlayer(s, id));
+});
+
+test('adapter: drop reserves the seat, nothing is sent to the absent client, rejoin with the token rebinds a new client and delivers view + deadline; bad tokens are refused', () => {
+  const r = room();
+  const clients = seatAll(r, ['Maya', 'Ravi', 'Lee']);
+  startMatch(r, clients);
+  const gone = clients[2]!;
+  const token = welcome(gone).rejoinToken;
+  r.onDrop(gone);
+  assert.equal(r.session.seats.length, 3, 'seat reserved');
+  assert.equal(envelope(clients[0]!).presence.players['p3']!.connected, false);
+  const goneCount = gone.outbox.length;
+  r.fake.advance(20_000); // the active player's turn times out; envelopes flow to connected clients only
+  assert.equal(gone.outbox.length, goneCount);
+  assert.ok(r.session.commandCount >= 2);
+
+  assert.throws(() => r.onJoin(fakeClient('s9'), { rejoinToken: 'nope' }), /Rejoin refused/);
+  assert.throws(() => r.onJoin(fakeClient('s9'), { displayName: 'Late' }), /already started/);
+  const back = fakeClient('s7');
+  r.onJoin(back, { rejoinToken: token });
+  assert.equal(r.session.playerOf('s7'), 'p3');
+  assert.equal(lastOf(back, 'WELCOME'), undefined, 'no new token on rejoin');
+  const env = envelope(back);
+  assert.equal(env.playerView!.viewer, 'p3');
+  assert.equal(env.presence.players['p3']!.connected, true);
+  assert.ok(env.deadline && env.deadline.endsAt > r.fake.now(), 'live deadline delivered');
+  assert.equal(env.deadline!.serverNow, r.session.deadline!.serverNow);
+  // The old client id no longer maps to anything; the same token cannot be used by a second client concurrently.
+  assert.throws(() => r.onJoin(fakeClient('s8'), { rejoinToken: token }), /Rejoin refused/);
+  r.handleClientMessage(gone, 'COMMAND', { command: { type: 'ADVANCE' } });
+  assert.equal(gone.outbox.length, goneCount, 'messages from a dropped client id are ignored');
+});
+
+test('adapter: consented leave in the lobby frees the seat and reassigns the creator', () => {
+  const r = room();
+  const clients = seatAll(r, ['Maya', 'Ravi']);
+  r.onLeave(clients[0]!);
+  assert.equal(r.session.creator, 'p2');
+  assert.deepEqual(r.session.seats.map((s) => s.playerId), ['p2']);
+  const again = fakeClient('s3');
+  r.onJoin(again, { displayName: 'Maya2' });
+  assert.equal(welcome(again).playerId, 'p1');
+});
+
+test('adapter: after the match finishes, the grace disposal is scheduled on the game clock and onDispose stops the session', () => {
+  const r = room();
+  const clients = seatAll(r, ['Maya', 'Ravi']);
+  startMatch(r, clients);
+  for (let i = 0; i < 400 && r.session.roomPhase === 'playing'; i++) r.fake.advance(20_000);
+  assert.equal(r.session.roomPhase, 'finished');
+  assert.equal(envelope(clients[0]!).presence.phase, 'finished');
+  assert.equal(r.disconnected, 0);
+  // The grace timer was armed at the finish broadcast, at most one 20 s step before the loop ended.
+  r.fake.advance(FINISHED_GRACE_MS - 20_000 - 1);
+  assert.equal(r.disconnected, 0);
+  r.fake.advance(20_001);
+  assert.equal(r.disconnected, 1, 'room closes 60 s after the match ends');
+  r.onDispose();
+  const count = r.session.commandCount;
+  r.fake.advance(100_000);
+  assert.equal(r.session.commandCount, count, 'nothing runs after dispose');
+});
+
+// ---------------------------------------------------------------------------
+// helpers
+// ---------------------------------------------------------------------------
+
+function strip(c: Command): Omit<Command, 'by'> {
+  const { by: _by, ...rest } = c as Command & { by: unknown };
+  void _by;
+  return rest as Omit<Command, 'by'>;
+}
+
+/** Legal commands for a player, computed from that player's own projection — but the engine needs a GameState; use the session record instead. */
+function legalFor(cl: FakeClient, id: PlayerId): Command[] {
+  const st = envelope(cl).playerView!.state;
+  // The projection lacks rng/bids; legality never depends on either for a player's own commands, so a patched state suffices.
+  const patched = { ...st, rng: { seed: 0, counter: 0 }, auction: st.auction ? { ...st.auction, bids: st.auction.myBid === null ? {} : { [id]: st.auction.myBid } } : null } as unknown as GameState;
+  return [...legalCommands(patched, id)];
+}
