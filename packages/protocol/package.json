@@ -1,0 +1,21 @@
+{
+  "name": "@fortune-district/protocol",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fortune District server ↔ client wire contract: message types and structural parsing. Zero third-party dependencies; mirrors docs/SERVER_PROTOCOL.md.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "syntax-check": "for f in src/*.ts; do node --check \"$f\" || exit 1; done"
+  },
+  "dependencies": {
+    "@fortune-district/engine": "0.1.0"
+  }
+}
