@@ -14,7 +14,8 @@ import { Client } from '@colyseus/sdk';
 import type { Room as SdkRoom } from '@colyseus/sdk';
 
 import { FakeClock } from '../src/clock.ts';
-import { applyCommand, createInitialState, hashState, legalCommands, projectForPlayer } from '../src/engine.ts';
+import { applyCommand, createInitialState, hashState, legalCommands } from '../src/engine.ts';
+import { projectForClient } from '../src/envelope.ts';
 import type { Command, GameState, PlayerId } from '../src/engine.ts';
 import { FINISHED_GRACE_MS, JOIN_ERROR, MAX_MESSAGES_PER_SECOND, MatchRoom } from '../src/match-room.ts';
 import type { Envelope } from '../src/messages.ts';
@@ -196,6 +197,8 @@ test('B–D. real join/lobby, ready/start, commands over the wire', async () => 
     const env = lastView(p)!;
     assert.equal(env.playerView!.viewer, p.playerId);
     assert.ok(!('rng' in env.playerView!.state), 'no rng over the wire');
+    assert.ok(!('seed' in env.playerView!.state.config), 'no config.seed over the wire (K-B2)');
+    assert.deepEqual(Object.keys(env.playerView!.state.config).sort(), ['matchId', 'players']);
     assert.equal(env.deadline!.kind, 'turn');
     assert.equal(env.deadline!.totalMs, 20_000);
   }
@@ -403,7 +406,7 @@ test('J–K. finish, replay only when finished, grace disposal disconnects clien
     s = r.state;
   }
   assert.equal(hashState(s), finalHash);
-  for (const p of peers) assert.deepEqual(lastView(p)!.playerView, projectForPlayer(s, p.playerId), 'final VIEW equals the projection of the replayed state');
+  for (const p of peers) assert.deepEqual(lastView(p)!.playerView, projectForClient(s, p.playerId), 'final VIEW equals the client projection of the replayed state');
 
   // Grace → clients disconnected, room disposed.
   clockOf(roomId).advance(FINISHED_GRACE_MS);

@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 
 import { projectForPlayer } from '../src/engine.ts';
 import type { GameState, PlayerId } from '../src/engine.ts';
+import { projectForClient } from '../src/envelope.ts';
+import { replayRecord } from '../src/replay.ts';
 import { harness, legalFor, playToEnd, sendCommand, start } from './harness.ts';
 
 /** Every VIEW envelope must be exactly the engine's projection for its recipient: no rng, no bids object, no foreign amounts. */
-test('redaction: every envelope equals projectForPlayer(state, recipient); rng and other players\' sealed bids never leave the session', () => {
+test('redaction: every envelope equals projectForClient(state, recipient); rng, the match seed and other players\' sealed bids never leave the session', () => {
   // Four recipients: one envelope per connected seat per broadcast (~150 broadcasts × 4 ≈ 600 envelopes).
   const h = harness(['Maya', 'Ravi', 'Lee', 'Ana']);
   start(h);
@@ -46,9 +48,12 @@ test('redaction: every envelope equals projectForPlayer(state, recipient); rng a
   assert.ok(seen.length > 500, `envelopes captured: ${seen.length}`);
 
   for (const { to, state, env } of seen) {
-    assert.deepEqual(env, projectForPlayer(state, to), `envelope to ${to} is exactly the engine projection`);
+    assert.deepEqual(env, projectForClient(state, to), `envelope to ${to} is exactly the client projection`);
+    const engineView = projectForPlayer(state, to);
+    assert.deepEqual({ ...env, state: { ...(env as ReturnType<typeof projectForClient>).state, config: engineView.state.config } }, engineView, 'the client projection differs from the engine projection only by config.seed');
     const text = JSON.stringify(env);
     assert.ok(!('rng' in (env as object)), 'no rng');
+    assert.ok(!('seed' in (env as ReturnType<typeof projectForClient>).state.config), 'no config.seed');
     assert.ok(!text.includes('"bids"'), 'no bids object anywhere in the view');
     const a = state.auction;
     if (state.phase.kind === 'auction' && a) {
@@ -87,4 +92,32 @@ test('redaction: AUCTION_RESOLVED reveals bids only after resolution, and BID_RE
   const resolved = log.filter((e) => e.type === 'AUCTION_RESOLVED');
   assert.ok(resolved.length > 0);
   for (const e of resolved) if (e.type === 'AUCTION_RESOLVED') assert.ok(typeof e.revealedBids === 'object');
+});
+
+test('redaction (K-B2): the authoritative match seed never appears in any envelope, rejection or client-facing payload', () => {
+  const seed = 987_654_321; // distinctive: searching for it in the sent payloads is meaningful
+  const h = harness(['Maya', 'Ravi', 'Lee'], { seed });
+  start(h);
+  playToEnd(h);
+  assert.equal(h.session.roomPhase, 'finished');
+
+  // 1. Nothing the session sent contains the seed, in any form.
+  const sent = JSON.stringify(h.sent);
+  assert.ok(!sent.includes(String(seed)), 'seed value absent from every sent message');
+  assert.ok(!/"seed"/.test(sent), 'no "seed" key anywhere in the client-facing payloads');
+
+  // 2. Every VIEW's config has the expected shape: matchId + players, no seed.
+  const views = h.sent.filter((m) => m.message.type === 'VIEW');
+  assert.ok(views.length > 100);
+  for (const v of views) {
+    const env = (v.message as { envelope: { playerView: { state: { config: Record<string, unknown> } } | null } }).envelope;
+    if (!env.playerView) continue;
+    assert.deepEqual(Object.keys(env.playerView.state.config).sort(), ['matchId', 'players'], 'config carries no seed');
+    assert.ok(!('rng' in env.playerView.state));
+  }
+
+  // 3. The seed is still authoritative server-side: it drove the match and is in the replay record.
+  const record = h.session.record()!;
+  assert.equal(record.seed, seed, 'the replay record keeps the seed');
+  assert.equal(replayRecord(record).finalHash, h.session.stateHash(), 'replay from that seed reproduces the authoritative state');
 });

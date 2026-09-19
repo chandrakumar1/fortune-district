@@ -114,9 +114,23 @@ export interface Deadline {
   readonly serverNow: number;
 }
 
+/**
+ * The engine's PlayerView minus the authoritative match seed (K-B2).
+ * `projectForPlayer` strips `rng` and other players' sealed bids but keeps
+ * `config`, which carries the seed; since the RNG is a pure function of
+ * (seed, counter), a client holding the seed could predict future dice and
+ * Pulse rerolls. The seed stays in the engine's GameState and in the
+ * server-side replay record — it is removed only on the way to a client.
+ */
+export type ClientPlayerView = Omit<PlayerView, 'state'> & {
+  readonly state: Omit<PlayerView['state'], 'config'> & {
+    readonly config: Omit<PlayerView['state']['config'], 'seed'>;
+  };
+};
+
 /** The frozen server → client shape (decision 8 / D3). Built per recipient. */
 export interface Envelope {
-  readonly playerView: PlayerView | null;
+  readonly playerView: ClientPlayerView | null;
   readonly presence: Presence;
   readonly deadline: Deadline | null;
 }

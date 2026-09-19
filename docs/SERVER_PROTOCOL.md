@@ -57,7 +57,7 @@ Every message payload is the full object including its `type`.
 ```
 envelope = { playerView, presence, deadline }
 ```
-- `playerView` — the engine's `projectForPlayer(state, recipient)` (`PlayerView`): the recipient's redacted state. It never contains `rng`, and `auction.bids` is replaced by `auction.myBid` (the recipient's own bid or `null`). Other players' sealed bids are visible only after resolution, inside the public `AUCTION_RESOLVED.revealedBids` event. `null` in the lobby. Each recipient gets its own projection; the authoritative `GameState` never leaves the server.
+- `playerView` — `projectForClient(state, recipient)` (type `ClientPlayerView`): the engine's `projectForPlayer(state, recipient)` (`PlayerView`) with `state.config.seed` removed (see §9/§10). It never contains `rng` or `config.seed`, and `auction.bids` is replaced by `auction.myBid` (the recipient's own bid or `null`). Other players' sealed bids are visible only after resolution, inside the public `AUCTION_RESOLVED.revealedBids` event. `null` in the lobby. Each recipient gets its own projection; the authoritative `GameState` never leaves the server.
 - `presence` — public, identical for everyone: `{ phase: 'lobby'|'playing'|'finished', creator: playerId|null, players: { [playerId]: { displayName, connected, ready } } }`. Presence is server metadata and is **not** part of `GameState` (the engine's `PlayerState.connected` is never written).
 - `deadline` — public: `{ kind: 'turn'|'auction', actor: playerId|null, endsAt, totalMs, serverNow } | null`. `endsAt`/`serverNow` are server clock milliseconds; compute remaining time as `endsAt − serverNow − (local elapsed since receipt)`. `actor` is the player the turn timer waits for; `null` during a sealed-auction window, which belongs to every eligible bidder.
 
@@ -96,4 +96,4 @@ Official values from the engine constants: **20 000 ms per decision** (each turn
 
 ## 10. What never crosses the client boundary
 
-Authoritative `GameState`; the RNG state; another player's sealed bid before resolution; rejoin tokens other than the recipient's own, once; the replay seed before the match ends.
+Authoritative `GameState`; the RNG state; `config.seed` in any `playerView` (K-B2) — the seed is exposed only inside a post-finish `REPLAY.record`, never in a `VIEW`; another player's sealed bid before resolution; rejoin tokens other than the recipient's own, once.

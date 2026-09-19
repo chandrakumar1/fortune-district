@@ -12,7 +12,8 @@ import assert from 'node:assert/strict';
 import type { Client } from '@colyseus/core';
 
 import { FakeClock } from '../src/clock.ts';
-import { applyCommand, createInitialState, legalCommands, projectForPlayer } from '../src/engine.ts';
+import { applyCommand, createInitialState, legalCommands } from '../src/engine.ts';
+import { projectForClient } from '../src/envelope.ts';
 import type { Command, GameState, PlayerId } from '../src/engine.ts';
 import { FINISHED_GRACE_MS, JOIN_ERROR, MAX_DISPLAY_NAME_LENGTH, MAX_MESSAGES_PER_SECOND, MatchRoom, sanitizeDisplayName } from '../src/match-room.ts';
 import type { Envelope } from '../src/messages.ts';
@@ -156,7 +157,7 @@ test('adapter: client messages are forwarded to MatchSession; REJECTED reaches o
   assert.equal(r.session.commandCount, 2, 'START_MATCH + ADVANCE');
 });
 
-test('adapter: sealed bids — a client never receives another player\'s bid; each VIEW equals projectForPlayer for that recipient', () => {
+test('adapter: sealed bids — a client never receives another player\'s bid; each VIEW equals projectForClient for that recipient', () => {
   const r = room(77);
   const clients = seatAll(r, ['Maya', 'Ravi', 'Lee', 'Ana']);
   startMatch(r, clients);
@@ -216,7 +217,7 @@ test('adapter: sealed bids — a client never receives another player\'s bid; ea
     assert.ok(res.ok);
     s = res.state;
   }
-  for (const [id, cl] of Object.entries(byId)) assert.deepEqual(envelope(cl).playerView, projectForPlayer(s, id));
+  for (const [id, cl] of Object.entries(byId)) assert.deepEqual(envelope(cl).playerView, projectForClient(s, id));
 });
 
 test('adapter: drop reserves the seat, nothing is sent to the absent client, rejoin with the token rebinds a new client and delivers view + deadline; bad tokens are refused', () => {
