@@ -5,7 +5,7 @@
  * taken from the client — the session stamps it.
  */
 
-import type { Command, PlayerId, PlayerView, RuleViolationCode } from './engine.ts';
+import type { Command, PlayerId, PlayerView, RuleViolationCode } from '@fortune-district/engine';
 
 // ---------------------------------------------------------------------------
 // Client → server
@@ -142,7 +142,7 @@ export interface ViewMessage {
 
 export interface ReplayMessage {
   readonly type: 'REPLAY';
-  readonly record: unknown; // ReplayRecord; typed loosely here to keep messages.ts free of replay.ts
+  readonly record: unknown; // ReplayRecord; typed loosely here to keep this module free of the server's replay.ts
 }
 
 /** Sent once, only to the joining client. Carries the rejoin token. */
@@ -160,5 +160,5 @@ export interface RejectedMessage {
   readonly message: string;
 }
 
-/** Everything MatchSession can hand to the transport for one recipient. WELCOME is sent by the adapter, never through the sink. */
+/** Everything the server host can hand to the transport for one recipient. WELCOME is sent by the adapter, never through the sink. */
 export type ServerMessage = ViewMessage | RejectedMessage | ReplayMessage;

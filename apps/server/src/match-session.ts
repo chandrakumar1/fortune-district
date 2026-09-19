@@ -25,8 +25,8 @@ import {
 import type { ApplyResult, Command, GameEvent, GameState, MatchId, PlayerId } from './engine.ts';
 import type { Clock, TimerHandle } from './clock.ts';
 import { buildEnvelope } from './envelope.ts';
-import { parseClientCommand, parseClientMessage, stampCommand } from './messages.ts';
-import type { Deadline, Presence, RejectedMessage, RoomPhase, ServerMessage } from './messages.ts';
+import { parseClientCommand, parseClientMessage, stampCommand } from './protocol.ts';
+import type { Deadline, Presence, RejectedMessage, RoomPhase, ServerMessage } from './protocol.ts';
 import type { ReplayRecord } from './replay.ts';
 import { SeatRegistry, newSeed } from './session.ts';
 import type { RejoinToken, Seat } from './session.ts';

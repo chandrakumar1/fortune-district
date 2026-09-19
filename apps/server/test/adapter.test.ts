@@ -16,7 +16,7 @@ import { applyCommand, createInitialState, legalCommands } from '../src/engine.t
 import { projectForClient } from '../src/envelope.ts';
 import type { Command, GameState, PlayerId } from '../src/engine.ts';
 import { FINISHED_GRACE_MS, JOIN_ERROR, MAX_DISPLAY_NAME_LENGTH, MAX_MESSAGES_PER_SECOND, MatchRoom, sanitizeDisplayName } from '../src/match-room.ts';
-import type { Envelope } from '../src/messages.ts';
+import type { Envelope } from '../src/protocol.ts';
 
 interface Sent {
   readonly type: string;

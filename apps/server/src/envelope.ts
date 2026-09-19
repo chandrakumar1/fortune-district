@@ -13,7 +13,7 @@
 
 import { projectForPlayer } from './engine.ts';
 import type { GameState, PlayerId } from './engine.ts';
-import type { ClientPlayerView, Deadline, Envelope, Presence } from './messages.ts';
+import type { ClientPlayerView, Deadline, Envelope, Presence } from './protocol.ts';
 
 /** `projectForPlayer` for a client: the engine projection with `config.seed` removed. */
 export function projectForClient(state: GameState, recipient: PlayerId): ClientPlayerView {

@@ -1,6 +1,6 @@
 # Server Protocol — `@fortune-district/server` (Phase 3, as shipped)
 
-The contract between the authoritative Colyseus server (`apps/server`) and any client. Every statement here is taken from the code: `apps/server/src/messages.ts` (wire types and structural validation), `match-room.ts` (Colyseus adapter), `match-session.ts` (host), `session.ts` (seats and tokens), `envelope.ts`, `replay.ts`. Decisions are recorded in [ADR-0005](adr/0005-server-transport-and-sessions.md). Gameplay rules are unchanged from [GAME_DESIGN_v0.1.md](GAME_DESIGN_v0.1.md); the server never implements a rule itself.
+The contract between the authoritative Colyseus server (`apps/server`) and any client. Every statement here is taken from the code: `packages/protocol/src/messages.ts` (wire types and structural validation), `match-room.ts` (Colyseus adapter), `match-session.ts` (host), `session.ts` (seats and tokens), `envelope.ts`, `replay.ts`. Decisions are recorded in [ADR-0005](adr/0005-server-transport-and-sessions.md). Gameplay rules are unchanged from [GAME_DESIGN_v0.1.md](GAME_DESIGN_v0.1.md); the server never implements a rule itself.
 
 ---
 

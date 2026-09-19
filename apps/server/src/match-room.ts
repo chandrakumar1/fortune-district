@@ -18,7 +18,7 @@ import { RealClock } from './clock.ts';
 import type { Clock } from './clock.ts';
 import type { PlayerId } from './engine.ts';
 import { MatchSession } from './match-session.ts';
-import type { RejectedMessage, ServerMessage, WelcomeMessage } from './messages.ts';
+import type { RejectedMessage, ServerMessage, WelcomeMessage } from './protocol.ts';
 
 /** Room creation options. `seed` is honoured only outside production (D5). */
 export interface MatchRoomOptions {

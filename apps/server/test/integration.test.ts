@@ -18,7 +18,7 @@ import { applyCommand, createInitialState, hashState, legalCommands } from '../s
 import { projectForClient } from '../src/envelope.ts';
 import type { Command, GameState, PlayerId } from '../src/engine.ts';
 import { FINISHED_GRACE_MS, JOIN_ERROR, MAX_MESSAGES_PER_SECOND, MatchRoom } from '../src/match-room.ts';
-import type { Envelope } from '../src/messages.ts';
+import type { Envelope } from '../src/protocol.ts';
 import { replayRecord } from '../src/replay.ts';
 import type { ReplayRecord } from '../src/replay.ts';
 import { boundPort, createMatchServer } from '../src/server.ts';

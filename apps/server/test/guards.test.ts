@@ -21,15 +21,22 @@ function sources(): { name: string; text: string }[] {
 
 const IMPORT_RE = /^\s*(?:import|export)\s[^'"]*?from\s+['"]([^'"]+)['"]/gm;
 
-test('guards: server imports only ./, node:*, @colyseus/core|ws-transport; never simulator, hotseat or the engine path directly', () => {
+test('guards: server imports only ./, node:*, @colyseus/core|ws-transport; never simulator, hotseat or the engine/protocol path directly', () => {
   for (const { name, text } of sources()) {
     for (const m of text.matchAll(IMPORT_RE)) {
       const spec = m[1]!;
-      const ok = spec.startsWith('./') || spec.startsWith('node:') || spec === '@colyseus/core' || spec === '@colyseus/ws-transport' || (name === 'engine.ts' && spec === '@fortune-district/engine');
+      const ok =
+        spec.startsWith('./') ||
+        spec.startsWith('node:') ||
+        spec === '@colyseus/core' ||
+        spec === '@colyseus/ws-transport' ||
+        (name === 'engine.ts' && spec === '@fortune-district/engine') ||
+        (name === 'protocol.ts' && spec === '@fortune-district/protocol');
       assert.ok(ok, `${name} imports ${spec}`);
-      assert.ok(!/simulator|hotseat|packages\/engine/.test(spec), `${name} must not import ${spec}`);
+      assert.ok(!/simulator|hotseat|packages\/engine|packages\/protocol/.test(spec), `${name} must not import ${spec}`);
     }
     if (name !== 'engine.ts') assert.ok(!text.includes('@fortune-district/engine'), `${name} bypasses engine.ts`);
+    if (name !== 'protocol.ts') assert.ok(!text.includes('@fortune-district/protocol'), `${name} bypasses protocol.ts`);
   }
 });
 

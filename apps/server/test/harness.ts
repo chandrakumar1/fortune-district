@@ -10,7 +10,7 @@ import type { Command, GameState, PlayerId } from '../src/engine.ts';
 import { FakeClock } from '../src/clock.ts';
 import { MatchSession } from '../src/match-session.ts';
 import type { MatchSessionOptions } from '../src/match-session.ts';
-import type { Envelope, ServerMessage } from '../src/messages.ts';
+import type { Envelope, ServerMessage } from '../src/protocol.ts';
 
 export interface Sent {
   readonly to: PlayerId;
