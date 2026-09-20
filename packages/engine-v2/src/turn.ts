@@ -1,0 +1,69 @@
+/**
+ * Turn flow: dice, movement, landing resolution, turn end. No round concept
+ * and no match-ending logic — see README.md. Cycling to the next seat is
+ * computed from `players` (already in seat order), never stored separately.
+ */
+
+import { BOARD_TILE_COUNT, DIE_SIDES } from './constants.ts';
+import { emit, incomeFor, playerOf } from './internal.ts';
+import type { Draft } from './internal.ts';
+import { rollTwoDice } from './rng.ts';
+import type { PlayerId } from './types.ts';
+
+export function startTurn(d: Draft, playerId: PlayerId): void {
+  emit(d, { type: 'TURN_STARTED', player: playerId });
+  const roll = rollTwoDice(d.rng, DIE_SIDES);
+  d.rng = roll.rng;
+  emit(d, { type: 'DICE_ROLLED', player: playerId, dice: roll.dice });
+  d.phase = { kind: 'turn', activePlayer: playerId, step: { kind: 'roll', dice: roll.dice } };
+}
+
+/** Move the active player by exactly the sum of the two dice (wrapping the 24-tile loop) and resolve the destination. */
+export function moveAndResolve(d: Draft, id: PlayerId, dice: readonly [number, number]): void {
+  const p = playerOf(d, id);
+  const steps = dice[0] + dice[1];
+  const from = p.position;
+  const to = (from + steps) % BOARD_TILE_COUNT;
+  p.position = to;
+  emit(d, { type: 'PLAYER_MOVED', player: id, from, to, steps, dice });
+  resolveLanding(d, id, to);
+}
+
+function resolveLanding(d: Draft, id: PlayerId, index: number): void {
+  const tile = d.board[index];
+  if (!tile) throw new Error(`no tile ${index}`);
+
+  if (tile.kind === 'special') {
+    // Intentionally inert in this slice: no effect for any special tile (OQ-30).
+    emit(d, { type: 'LANDED_ON_SPECIAL', player: id, tileIndex: index });
+    d.phase = { kind: 'turn', activePlayer: id, step: { kind: 'actions', developmentsThisTurn: 0 } };
+    return;
+  }
+
+  const owner = d.ownership[index];
+  if (owner === undefined) {
+    emit(d, { type: 'DISTRICT_OFFERED', player: id, tileIndex: index });
+    d.phase = { kind: 'turn', activePlayer: id, step: { kind: 'buy_or_decline', tileIndex: index } };
+    return;
+  }
+
+  if (owner !== id) {
+    const amount = incomeFor(d, index);
+    // §25.3: no cap, no debt conversion in this slice — the full payment is
+    // real and cash may go negative. The rescue sequence that makes this
+    // survivable is a later phase (see README.md); this is a known, documented gap.
+    playerOf(d, id).cash -= amount;
+    playerOf(d, owner).cash += amount;
+    emit(d, { type: 'INCOME_PAID', payer: id, owner, tileIndex: index, amount });
+  }
+  d.phase = { kind: 'turn', activePlayer: id, step: { kind: 'actions', developmentsThisTurn: 0 } };
+}
+
+export function endTurn(d: Draft, id: PlayerId): void {
+  emit(d, { type: 'TURN_ENDED', player: id });
+  const current = playerOf(d, id);
+  const nextSeat = (current.seat + 1) % d.players.length;
+  const next = d.players.find((p) => p.seat === nextSeat);
+  if (!next) throw new Error(`no player at seat ${nextSeat}`);
+  startTurn(d, next.id);
+}

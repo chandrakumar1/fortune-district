@@ -1,0 +1,19 @@
+{
+  "name": "@fortune-district/engine-v2",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fortune District v0.2 rules engine (in development, docs/GAME_DESIGN_V0.2.md §25). Pure, deterministic, zero runtime dependencies. Independent of @fortune-district/engine (v0.1, frozen) — does not import it and is not imported by it.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "syntax-check": "for f in src/*.ts test/*.ts; do node --check \"$f\" || exit 1; done"
+  }
+}
