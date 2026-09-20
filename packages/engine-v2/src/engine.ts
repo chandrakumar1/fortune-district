@@ -10,7 +10,7 @@
 import { BOARD } from './board.ts';
 import { DEVELOPMENTS_PER_TURN, MAX_PLAYERS, MIN_PLAYERS, STARTING_CASH } from './constants.ts';
 import type { DevelopmentLevel } from './constants.ts';
-import { canDevelop, developmentCostFor, districtAt, emit, fromDraft, liquidationRefundFor, pledgeValueFor, playerOf, toDraft } from './internal.ts';
+import { canDevelop, developmentCostFor, districtAt, emit, fromDraft, liquidationRefundFor, pledgeRecoveryCostFor, pledgeValueFor, playerOf, toDraft } from './internal.ts';
 import type { Draft, MutablePlayer } from './internal.ts';
 import { createRng, shuffle } from './rng.ts';
 import { endTurn, moveAndResolve, startTurn } from './turn.ts';
@@ -69,6 +69,7 @@ export function applyCommand(state: GameState, command: Command): ApplyResult {
     case 'BUY_DISTRICT':
     case 'DECLINE_DISTRICT':
     case 'DEVELOP_DISTRICT':
+    case 'RECOVER_PLEDGE':
     case 'END_TURN':
       return turnCommand(state, command);
     case 'LIQUIDATE_DEVELOPMENT':
@@ -157,6 +158,21 @@ function turnCommand(state: GameState, command: Command): ApplyResult {
       d.developmentSpend[command.tileIndex] = (d.developmentSpend[command.tileIndex] ?? 0) + cost;
       emit(d, { type: 'DISTRICT_DEVELOPED', player: active, tileIndex: command.tileIndex, level: newLevel, cost });
       d.phase = { kind: 'turn', activePlayer: active, step: { ...step, developmentsThisTurn: step.developmentsThisTurn + 1 } };
+      return ok(d);
+    }
+
+    case 'RECOVER_PLEDGE': {
+      if (step.kind !== 'actions') return fail('WRONG_PHASE', 'Recovering a pledge is only allowed after moving.', command);
+      if (state.ownership[command.tileIndex] !== active) return fail('RECOVERY_NOT_ALLOWED', 'You can only recover a district you own.', command);
+      if (!state.pledged[command.tileIndex]) return fail('RECOVERY_NOT_ALLOWED', 'This district is not pledged.', command);
+      const tile = districtAt(state.board, command.tileIndex);
+      const cost = pledgeRecoveryCostFor(tile.price);
+      const player = state.players.find((p) => p.id === active);
+      if (!player || player.cash < cost) return fail('INSUFFICIENT_FUNDS', `Need ₡${cost}.`, command);
+      const d = toDraft(state);
+      playerOf(d, active).cash -= cost;
+      d.pledged[command.tileIndex] = false;
+      emit(d, { type: 'PLEDGE_RECOVERED', player: active, tileIndex: command.tileIndex, cost });
       return ok(d);
     }
 
@@ -324,9 +340,9 @@ export function legalCommands(state: GameState, actor: Actor): readonly Command[
 
         case 'actions': {
           const out: Command[] = [];
-          if (step.developmentsThisTurn < DEVELOPMENTS_PER_TURN) {
-            const player = state.players.find((p) => p.id === by);
-            if (player) {
+          const player = state.players.find((p) => p.id === by);
+          if (player) {
+            if (step.developmentsThisTurn < DEVELOPMENTS_PER_TURN) {
               for (const tile of state.board) {
                 if (tile.kind !== 'district' || state.ownership[tile.index] !== by) continue;
                 const level = (state.development[tile.index] ?? 0) as DevelopmentLevel;
@@ -334,6 +350,10 @@ export function legalCommands(state: GameState, actor: Actor): readonly Command[
                 if (player.cash < developmentCostFor(level)) continue;
                 out.push({ type: 'DEVELOP_DISTRICT', by, tileIndex: tile.index });
               }
+            }
+            for (const tile of state.board) {
+              if (tile.kind !== 'district' || state.ownership[tile.index] !== by || !state.pledged[tile.index]) continue;
+              if (player.cash >= pledgeRecoveryCostFor(tile.price)) out.push({ type: 'RECOVER_PLEDGE', by, tileIndex: tile.index });
             }
           }
           out.push({ type: 'END_TURN', by });

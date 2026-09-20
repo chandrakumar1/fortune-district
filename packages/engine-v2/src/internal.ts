@@ -15,6 +15,7 @@ import {
   DEVELOPMENT_LIQUIDATION_REFUND_RATIO,
   MAX_DEVELOPMENT_LEVEL,
   NETWORK_BONUS_MULTIPLIER,
+  PLEDGE_RECOVERY_MULTIPLIER,
   PLEDGE_VALUE_MULTIPLIER,
   UNIT_FRACTION,
 } from './constants.ts';
@@ -198,4 +199,19 @@ export function liquidationRefundFor(levelAfter: Exclude<DevelopmentLevel, 3>): 
  */
 export function pledgeValueFor(price: Credits): Credits {
   return fraction(price, PLEDGE_VALUE_MULTIPLIER.numerator, PLEDGE_VALUE_MULTIPLIER.denominator);
+}
+
+// ---------------------------------------------------------------------------
+// Pledge recovery (§25.6 "Recovering a pledge", Phase C4)
+// ---------------------------------------------------------------------------
+
+/**
+ * ₡ cost to recover a pledged district: 110% of the pledge value it would
+ * currently produce (itself derived from the FIXED tier price, never a
+ * fluctuating "current value" or the development level — §25.6, §25.10).
+ * Uses PLEDGE_RECOVERY_MULTIPLIER — the one place that constant is read.
+ */
+export function pledgeRecoveryCostFor(price: Credits): Credits {
+  const pledgeValue = pledgeValueFor(price);
+  return fraction(pledgeValue, PLEDGE_RECOVERY_MULTIPLIER.numerator, PLEDGE_RECOVERY_MULTIPLIER.denominator);
 }

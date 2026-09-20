@@ -98,7 +98,11 @@ export type TurnStep =
   | { readonly kind: 'roll'; readonly dice: readonly [number, number] }
   /** Landed on an unowned district; waiting for buy / decline. */
   | { readonly kind: 'buy_or_decline'; readonly tileIndex: TileIndex }
-  /** Post-move action window: up to DEVELOPMENTS_PER_TURN development actions (constants.ts), then END_TURN. */
+  /**
+   * Post-move action window: up to DEVELOPMENTS_PER_TURN development actions
+   * (constants.ts), any number of pledge recoveries (§25.6, "Recovering a
+   * pledge" — Phase C4; no per-turn cap specified), then END_TURN.
+   */
   | { readonly kind: 'actions'; readonly developmentsThisTurn: number };
 
 /**
@@ -202,7 +206,18 @@ export type Command =
    * it is auto-liquidated first, one level at a time, at the same rate as
    * `LIQUIDATE_DEVELOPMENT` — no district is ever pledged while developed.
    */
-  | (BaseCommand & { readonly type: 'PLEDGE_DISTRICT'; readonly tileIndex: TileIndex });
+  | (BaseCommand & { readonly type: 'PLEDGE_DISTRICT'; readonly tileIndex: TileIndex })
+  /**
+   * §25.6 ("Recovering a pledge"), Phase C4. Only legal during the payer's
+   * own action window (`phase.kind === 'turn'`, `step.kind === 'actions'`)
+   * — NOT the 'obligation' phase; recovery is an ordinary turn action, not
+   * a rescue step. Pays back 110% of the district's pledge value
+   * (`PLEDGE_RECOVERY_MULTIPLIER`) in full from cash to un-pledge an owned,
+   * currently-pledged district. The district returns at Level 0 (unchanged
+   * — pledging already left it there) and immediately resumes normal income
+   * and network eligibility.
+   */
+  | (BaseCommand & { readonly type: 'RECOVER_PLEDGE'; readonly tileIndex: TileIndex });
 
 export type CommandType = Command['type'];
 
@@ -284,7 +299,14 @@ export type GameEvent =
       readonly tileIndex: TileIndex;
       readonly pledgeValue: Credits;
       readonly appliedToObligation: Credits;
-    });
+    })
+  /**
+   * §25.6, Phase C4. `cost` is the fixed 110% of the district's pledge
+   * value (`PLEDGE_RECOVERY_MULTIPLIER`), charged from the payer's cash in
+   * full — never partial, never negative cash (the command is illegal if
+   * cash doesn't cover it).
+   */
+  | (BaseEvent & { readonly type: 'PLEDGE_RECOVERED'; readonly player: PlayerId; readonly tileIndex: TileIndex; readonly cost: Credits });
 
 export type GameEventType = GameEvent['type'];
 
@@ -301,6 +323,7 @@ export type RuleViolationCode =
   | 'DEVELOPMENT_NOT_ALLOWED'
   | 'LIQUIDATION_NOT_ALLOWED'
   | 'PLEDGE_NOT_ALLOWED'
+  | 'RECOVERY_NOT_ALLOWED'
   | 'INVALID_PLAYER_COUNT'
   | 'MATCH_ALREADY_STARTED';
 
