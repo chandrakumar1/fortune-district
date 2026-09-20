@@ -15,6 +15,7 @@ import {
   DEVELOPMENT_LIQUIDATION_REFUND_RATIO,
   MAX_DEVELOPMENT_LEVEL,
   NETWORK_BONUS_MULTIPLIER,
+  PLEDGE_VALUE_MULTIPLIER,
   UNIT_FRACTION,
 } from './constants.ts';
 import type { DevelopmentLevel } from './constants.ts';
@@ -183,4 +184,18 @@ export function canDevelop(level: DevelopmentLevel): boolean {
 export function liquidationRefundFor(levelAfter: Exclude<DevelopmentLevel, 3>): Credits {
   const originalCost = developmentCostFor(levelAfter);
   return fraction(originalCost, DEVELOPMENT_LIQUIDATION_REFUND_RATIO.numerator, DEVELOPMENT_LIQUIDATION_REFUND_RATIO.denominator);
+}
+
+// ---------------------------------------------------------------------------
+// Pledging (§25.6 step 3, Phase C3)
+// ---------------------------------------------------------------------------
+
+/**
+ * ₡ received for pledging a district: ~50% of its FIXED tier price (§25.1)
+ * — never a fluctuating "current value," to keep this deterministic and
+ * non-exploitable (§25.10). Uses PLEDGE_VALUE_MULTIPLIER — the one place
+ * that constant is read.
+ */
+export function pledgeValueFor(price: Credits): Credits {
+  return fraction(price, PLEDGE_VALUE_MULTIPLIER.numerator, PLEDGE_VALUE_MULTIPLIER.denominator);
 }

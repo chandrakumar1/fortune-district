@@ -10,11 +10,11 @@
 import { BOARD } from './board.ts';
 import { DEVELOPMENTS_PER_TURN, MAX_PLAYERS, MIN_PLAYERS, STARTING_CASH } from './constants.ts';
 import type { DevelopmentLevel } from './constants.ts';
-import { canDevelop, developmentCostFor, districtAt, emit, fromDraft, liquidationRefundFor, playerOf, toDraft } from './internal.ts';
-import type { Draft } from './internal.ts';
+import { canDevelop, developmentCostFor, districtAt, emit, fromDraft, liquidationRefundFor, pledgeValueFor, playerOf, toDraft } from './internal.ts';
+import type { Draft, MutablePlayer } from './internal.ts';
 import { createRng, shuffle } from './rng.ts';
 import { endTurn, moveAndResolve, startTurn } from './turn.ts';
-import type { Actor, ApplyResult, Command, GameState, MatchConfig, RuleViolationCode, TileIndex } from './types.ts';
+import type { Actor, ApplyResult, Command, Credits, GameState, MatchConfig, RuleViolationCode, TileIndex } from './types.ts';
 
 // ---------------------------------------------------------------------------
 // createInitialState
@@ -73,6 +73,8 @@ export function applyCommand(state: GameState, command: Command): ApplyResult {
       return turnCommand(state, command);
     case 'LIQUIDATE_DEVELOPMENT':
       return obligationCommand(state, command);
+    case 'PLEDGE_DISTRICT':
+      return pledgeCommand(state, command);
     default:
       return fail('UNKNOWN_COMMAND', `Unknown command ${(command as { type: string }).type}.`, command);
   }
@@ -171,14 +173,27 @@ function turnCommand(state: GameState, command: Command): ApplyResult {
 }
 
 /**
- * §25.6 step 2, Phase C2: the only rescue step implemented so far. Removes
- * exactly one development level from a district the payer owns, refunds
- * ~50% of that level's original cost to cash, then re-applies cash toward
- * the outstanding obligation (mirroring step 1 — "cash" — being re-checked
- * after every liquidation). Any refund beyond what's still owed becomes
- * ordinary free cash. Does not touch `step.developmentsThisTurn` — this
- * phase has no `TurnStep` at all, so it structurally cannot count against
- * the DEVELOPMENTS_PER_TURN limit.
+ * Refunds `refund` ₡ to the payer's cash, then immediately re-applies as
+ * much of it as possible toward the outstanding obligation — mirrors §25.6
+ * step 1 ("cash") being re-checked after every rescue step, whichever step
+ * produced the refund. Any amount beyond what's still owed stays as the
+ * payer's ordinary free cash. Shared by LIQUIDATE_DEVELOPMENT and
+ * PLEDGE_DISTRICT (which is itself made of a variable number of these
+ * steps: zero or more auto-liquidations, then the pledge proceeds).
+ */
+function applyRescueCash(payerMut: MutablePlayer, owedToMut: MutablePlayer, refund: Credits, amountRemaining: Credits): { applied: Credits; remaining: Credits } {
+  payerMut.cash += refund;
+  const applied = Math.min(payerMut.cash, amountRemaining);
+  payerMut.cash -= applied;
+  owedToMut.cash += applied;
+  return { applied, remaining: amountRemaining - applied };
+}
+
+/**
+ * §25.6 step 2, Phase C2. Removes exactly one development level from a
+ * district the payer owns and runs its refund through applyRescueCash. Does
+ * not touch `step.developmentsThisTurn` — this phase has no `TurnStep` at
+ * all, so it structurally cannot count against DEVELOPMENTS_PER_TURN.
  */
 function obligationCommand(state: GameState, command: Extract<Command, { type: 'LIQUIDATE_DEVELOPMENT' }>): ApplyResult {
   if (state.phase.kind !== 'obligation') return fail('WRONG_PHASE', 'No obligation is pending.', command);
@@ -198,17 +213,63 @@ function obligationCommand(state: GameState, command: Extract<Command, { type: '
   d.development[command.tileIndex] = newLevel;
   d.developmentSpend[command.tileIndex] = Math.max(0, (d.developmentSpend[command.tileIndex] ?? 0) - originalCost);
 
-  const payerMut = playerOf(d, payer);
-  payerMut.cash += refund;
-  const applied = Math.min(payerMut.cash, amountRemaining);
-  payerMut.cash -= applied;
-  playerOf(d, owedTo).cash += applied;
-
+  const { applied, remaining: stillOwed } = applyRescueCash(playerOf(d, payer), playerOf(d, owedTo), refund, amountRemaining);
   emit(d, { type: 'DEVELOPMENT_LIQUIDATED', player: payer, tileIndex: command.tileIndex, level: newLevel, refund, appliedToObligation: applied });
 
-  const stillOwed = amountRemaining - applied;
   if (stillOwed > 0) {
     d.phase = { kind: 'obligation', payer, owedTo, tileIndex: originTileIndex, amountRemaining: stillOwed };
+  } else {
+    emit(d, { type: 'OBLIGATION_SETTLED', payer, owedTo, tileIndex: originTileIndex });
+    d.phase = { kind: 'turn', activePlayer: payer, step: { kind: 'actions', developmentsThisTurn: 0 } };
+  }
+  return ok(d);
+}
+
+/**
+ * §25.6 step 3, Phase C3. Pledges a district the payer owns for ~50% of its
+ * fixed tier price. If it still holds development, that development is
+ * auto-liquidated first — one level at a time, at the same rate as
+ * LIQUIDATE_DEVELOPMENT, each step's refund immediately run through
+ * applyRescueCash — so no district is ever pledged while still developed
+ * (§25.6). The pledge proceeds themselves then go through the same
+ * cash-then-obligation step. Like LIQUIDATE_DEVELOPMENT, this never touches
+ * `step.developmentsThisTurn` — there is no `TurnStep` in this phase.
+ */
+function pledgeCommand(state: GameState, command: Extract<Command, { type: 'PLEDGE_DISTRICT' }>): ApplyResult {
+  if (state.phase.kind !== 'obligation') return fail('WRONG_PHASE', 'No obligation is pending.', command);
+  const { payer, owedTo, tileIndex: originTileIndex, amountRemaining: initialAmountRemaining } = state.phase;
+  if (command.by !== payer) return fail('NOT_YOUR_TURN', `Only ${payer} may resolve this obligation.`, command);
+  const tile = state.board[command.tileIndex];
+  if (!tile || tile.kind !== 'district') return fail('PLEDGE_NOT_ALLOWED', 'Only a district may be pledged.', command);
+  if (state.ownership[command.tileIndex] !== payer) return fail('PLEDGE_NOT_ALLOWED', 'You can only pledge a district you own.', command);
+  if (state.pledged[command.tileIndex]) return fail('PLEDGE_NOT_ALLOWED', 'This district is already pledged.', command);
+
+  const d = toDraft(state);
+  const payerMut = playerOf(d, payer);
+  const owedToMut = playerOf(d, owedTo);
+  let amountRemaining = initialAmountRemaining;
+
+  let level = (d.development[command.tileIndex] ?? 0) as DevelopmentLevel;
+  while (level > 0) {
+    const newLevel = (level - 1) as Exclude<DevelopmentLevel, 3>;
+    const originalCost = developmentCostFor(newLevel);
+    const refund = liquidationRefundFor(newLevel);
+    d.development[command.tileIndex] = newLevel;
+    d.developmentSpend[command.tileIndex] = Math.max(0, (d.developmentSpend[command.tileIndex] ?? 0) - originalCost);
+    const step = applyRescueCash(payerMut, owedToMut, refund, amountRemaining);
+    amountRemaining = step.remaining;
+    emit(d, { type: 'DEVELOPMENT_LIQUIDATED', player: payer, tileIndex: command.tileIndex, level: newLevel, refund, appliedToObligation: step.applied });
+    level = newLevel;
+  }
+
+  d.pledged[command.tileIndex] = true;
+  const pledgeValue = pledgeValueFor(tile.price);
+  const pledgeStep = applyRescueCash(payerMut, owedToMut, pledgeValue, amountRemaining);
+  amountRemaining = pledgeStep.remaining;
+  emit(d, { type: 'DISTRICT_PLEDGED', player: payer, tileIndex: command.tileIndex, pledgeValue, appliedToObligation: pledgeStep.applied });
+
+  if (amountRemaining > 0) {
+    d.phase = { kind: 'obligation', payer, owedTo, tileIndex: originTileIndex, amountRemaining };
   } else {
     emit(d, { type: 'OBLIGATION_SETTLED', payer, owedTo, tileIndex: originTileIndex });
     d.phase = { kind: 'turn', activePlayer: payer, step: { kind: 'actions', developmentsThisTurn: 0 } };
@@ -229,15 +290,16 @@ export function legalCommands(state: GameState, actor: Actor): readonly Command[
       const { payer } = state.phase;
       if (actor !== payer) return [];
       // No END_TURN, no other turn command — the rescue sequence resolves
-      // atomically before the turn can proceed (§25.6). If the payer has
-      // nothing left to liquidate, this deterministically returns [] — a
-      // known, documented boundary of this slice (pledging/credit/
-      // bankruptcy, §25.6 steps 3–5, don't exist yet — see README.md).
+      // atomically before the turn can proceed (§25.6). If the payer owns
+      // nothing left to liquidate or pledge, this deterministically returns
+      // [] — a known, documented boundary of this slice (emergency credit/
+      // bankruptcy, §25.6 steps 4–5, don't exist yet — see README.md).
       const out: Command[] = [];
       for (const tile of state.board) {
         if (tile.kind !== 'district' || state.ownership[tile.index] !== payer) continue;
         const level = (state.development[tile.index] ?? 0) as DevelopmentLevel;
         if (level > 0) out.push({ type: 'LIQUIDATE_DEVELOPMENT', by: payer, tileIndex: tile.index });
+        if (!state.pledged[tile.index]) out.push({ type: 'PLEDGE_DISTRICT', by: payer, tileIndex: tile.index });
       }
       return out;
     }

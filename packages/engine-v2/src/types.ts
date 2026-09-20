@@ -106,14 +106,14 @@ export type TurnStep =
  * actual end condition (one financially active player remains) depends on
  * bankruptcy, which is not implemented yet — see README.md.
  *
- * `'obligation'` (Phase C2 — §25.6): entered when a landing payment exceeds
- * the payer's cash. The turn does not proceed to the action window until the
- * shortfall is covered by liquidating development — the only rescue step
- * implemented so far. Pledging/emergency credit/bankruptcy (§25.6 steps
- * 3–5) do not exist yet, so if a player has nothing left to liquidate and
- * still owes something, the match deterministically stays in this phase
- * with no legal command available — a known, documented boundary of this
- * slice, not a bug (see README.md).
+ * `'obligation'` (§25.6): entered when a landing payment exceeds the payer's
+ * cash. The turn does not proceed to the action window until the shortfall
+ * is covered by the rescue sequence — so far, `LIQUIDATE_DEVELOPMENT`
+ * (Phase C2, step 2) and `PLEDGE_DISTRICT` (Phase C3, step 3). Emergency
+ * credit/bankruptcy (§25.6 steps 4–5) do not exist yet, so if a player owns
+ * nothing left to liquidate or pledge and still owes something, the match
+ * deterministically stays in this phase with no legal command available — a
+ * known, documented boundary of this slice, not a bug (see README.md).
  */
 export type Phase =
   | { readonly kind: 'lobby' }
@@ -194,7 +194,15 @@ export type Command =
   | (BaseCommand & { readonly type: 'DEVELOP_DISTRICT'; readonly tileIndex: TileIndex })
   | (BaseCommand & { readonly type: 'END_TURN' })
   /** §25.6 step 2, Phase C2. Only legal while `phase.kind === 'obligation'`; removes one development level from an owned district. */
-  | (BaseCommand & { readonly type: 'LIQUIDATE_DEVELOPMENT'; readonly tileIndex: TileIndex });
+  | (BaseCommand & { readonly type: 'LIQUIDATE_DEVELOPMENT'; readonly tileIndex: TileIndex })
+  /**
+   * §25.6 step 3, Phase C3. Only legal while `phase.kind === 'obligation'`;
+   * pledges an owned, unpledged district for ~50% of its fixed tier price
+   * (`PLEDGE_VALUE_MULTIPLIER`). If the district still holds development,
+   * it is auto-liquidated first, one level at a time, at the same rate as
+   * `LIQUIDATE_DEVELOPMENT` — no district is ever pledged while developed.
+   */
+  | (BaseCommand & { readonly type: 'PLEDGE_DISTRICT'; readonly tileIndex: TileIndex });
 
 export type CommandType = Command['type'];
 
@@ -262,7 +270,21 @@ export type GameEvent =
       readonly appliedToObligation: Credits;
     })
   /** §25.6, Phase C2. The obligation opened at `tileIndex` has been fully covered; the turn resumes normally. */
-  | (BaseEvent & { readonly type: 'OBLIGATION_SETTLED'; readonly payer: PlayerId; readonly owedTo: PlayerId; readonly tileIndex: TileIndex });
+  | (BaseEvent & { readonly type: 'OBLIGATION_SETTLED'; readonly payer: PlayerId; readonly owedTo: PlayerId; readonly tileIndex: TileIndex })
+  /**
+   * §25.6 step 3, Phase C3. `pledgeValue` is the fixed ~50% of the
+   * district's tier price; `appliedToObligation` is however much of it went
+   * toward the debt (the rest becomes ordinary free cash if it overshoots
+   * what's owed). If the district held development, this is preceded by one
+   * `DEVELOPMENT_LIQUIDATED` event per level auto-removed first.
+   */
+  | (BaseEvent & {
+      readonly type: 'DISTRICT_PLEDGED';
+      readonly player: PlayerId;
+      readonly tileIndex: TileIndex;
+      readonly pledgeValue: Credits;
+      readonly appliedToObligation: Credits;
+    });
 
 export type GameEventType = GameEvent['type'];
 
@@ -278,6 +300,7 @@ export type RuleViolationCode =
   | 'DISTRICT_NOT_AVAILABLE'
   | 'DEVELOPMENT_NOT_ALLOWED'
   | 'LIQUIDATION_NOT_ALLOWED'
+  | 'PLEDGE_NOT_ALLOWED'
   | 'INVALID_PLAYER_COUNT'
   | 'MATCH_ALREADY_STARTED';
 
