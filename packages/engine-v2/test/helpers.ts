@@ -70,6 +70,18 @@ export function actionsStep(state: GameState, developmentsThisTurn = 0): GameSta
   return setStep(state, { kind: 'actions', developmentsThisTurn });
 }
 
+/**
+ * PROPOSED/TEMPORARY foundational state (Phase C2) — directly opens an
+ * obligation phase, independent of how it was reached. Also zeroes the
+ * payer's cash (unless overridden): in real play cash is always fully
+ * exhausted before this phase opens (§25.6 step 1 always runs first), so
+ * this matches the phase's actual invariant rather than leaving a
+ * directly-constructed test state with unrealistic spare cash.
+ */
+export function inObligation(state: GameState, payer: PlayerId, owedTo: PlayerId, tileIndex: TileIndex, amountRemaining: number, payerCash = 0): GameState {
+  return patchPlayer({ ...state, phase: { kind: 'obligation', payer, owedTo, tileIndex, amountRemaining } }, payer, { cash: payerCash });
+}
+
 export function own(state: GameState, id: PlayerId, tileIndex: TileIndex, level: DevelopmentLevel = 0, developmentSpend = 0): GameState {
   return {
     ...state,
@@ -77,6 +89,11 @@ export function own(state: GameState, id: PlayerId, tileIndex: TileIndex, level:
     development: { ...state.development, [tileIndex]: level },
     developmentSpend: { ...state.developmentSpend, [tileIndex]: developmentSpend },
   };
+}
+
+/** PROPOSED/TEMPORARY foundational state (Phase C1) — directly sets a district's pledged flag, independent of ownership. */
+export function pledge(state: GameState, tileIndex: TileIndex, pledged = true): GameState {
+  return { ...state, pledged: { ...state.pledged, [tileIndex]: pledged } };
 }
 
 export function eventsOf<T extends GameEvent['type']>(events: readonly GameEvent[], type: T): Extract<GameEvent, { type: T }>[] {

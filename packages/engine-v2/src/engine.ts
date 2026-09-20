@@ -10,17 +10,21 @@
 import { BOARD } from './board.ts';
 import { DEVELOPMENTS_PER_TURN, MAX_PLAYERS, MIN_PLAYERS, STARTING_CASH } from './constants.ts';
 import type { DevelopmentLevel } from './constants.ts';
-import { canDevelop, developmentCostFor, districtAt, emit, fromDraft, playerOf, toDraft } from './internal.ts';
+import { canDevelop, developmentCostFor, districtAt, emit, fromDraft, liquidationRefundFor, playerOf, toDraft } from './internal.ts';
 import type { Draft } from './internal.ts';
 import { createRng, shuffle } from './rng.ts';
 import { endTurn, moveAndResolve, startTurn } from './turn.ts';
-import type { Actor, ApplyResult, Command, GameState, MatchConfig, RuleViolationCode } from './types.ts';
+import type { Actor, ApplyResult, Command, GameState, MatchConfig, RuleViolationCode, TileIndex } from './types.ts';
 
 // ---------------------------------------------------------------------------
 // createInitialState
 // ---------------------------------------------------------------------------
 
 export function createInitialState(config: MatchConfig): GameState {
+  // PROPOSED/TEMPORARY foundational state (Phase C1): every district starts unpledged.
+  const pledged: Record<TileIndex, boolean> = {};
+  for (const tile of BOARD) if (tile.kind === 'district') pledged[tile.index] = false;
+
   return {
     matchId: config.matchId,
     config,
@@ -33,10 +37,13 @@ export function createInitialState(config: MatchConfig): GameState {
       displayName: p.displayName,
       cash: STARTING_CASH,
       position: 0,
+      active: true, // PROPOSED/TEMPORARY foundational state (Phase C1) — see types.ts's PlayerState.active.
+      debt: 0, // PROPOSED/TEMPORARY foundational state (Phase C1) — see types.ts's PlayerState.debt.
     })),
     ownership: {},
     development: {},
     developmentSpend: {},
+    pledged,
     eventLog: [],
     nextSeq: 0,
   };
@@ -64,6 +71,8 @@ export function applyCommand(state: GameState, command: Command): ApplyResult {
     case 'DEVELOP_DISTRICT':
     case 'END_TURN':
       return turnCommand(state, command);
+    case 'LIQUIDATE_DEVELOPMENT':
+      return obligationCommand(state, command);
     default:
       return fail('UNKNOWN_COMMAND', `Unknown command ${(command as { type: string }).type}.`, command);
   }
@@ -161,51 +170,127 @@ function turnCommand(state: GameState, command: Command): ApplyResult {
   }
 }
 
+/**
+ * §25.6 step 2, Phase C2: the only rescue step implemented so far. Removes
+ * exactly one development level from a district the payer owns, refunds
+ * ~50% of that level's original cost to cash, then re-applies cash toward
+ * the outstanding obligation (mirroring step 1 — "cash" — being re-checked
+ * after every liquidation). Any refund beyond what's still owed becomes
+ * ordinary free cash. Does not touch `step.developmentsThisTurn` — this
+ * phase has no `TurnStep` at all, so it structurally cannot count against
+ * the DEVELOPMENTS_PER_TURN limit.
+ */
+function obligationCommand(state: GameState, command: Extract<Command, { type: 'LIQUIDATE_DEVELOPMENT' }>): ApplyResult {
+  if (state.phase.kind !== 'obligation') return fail('WRONG_PHASE', 'No obligation is pending.', command);
+  const { payer, owedTo, tileIndex: originTileIndex, amountRemaining } = state.phase;
+  if (command.by !== payer) return fail('NOT_YOUR_TURN', `Only ${payer} may resolve this obligation.`, command);
+  if (state.ownership[command.tileIndex] !== payer) {
+    return fail('LIQUIDATION_NOT_ALLOWED', 'You can only liquidate development on a district you own.', command);
+  }
+  const level = (state.development[command.tileIndex] ?? 0) as DevelopmentLevel;
+  if (level === 0) return fail('LIQUIDATION_NOT_ALLOWED', 'Nothing to liquidate — already at Level 0.', command);
+
+  const newLevel = (level - 1) as Exclude<DevelopmentLevel, 3>;
+  const originalCost = developmentCostFor(newLevel); // the ₡ originally spent reaching `level`
+  const refund = liquidationRefundFor(newLevel);
+
+  const d = toDraft(state);
+  d.development[command.tileIndex] = newLevel;
+  d.developmentSpend[command.tileIndex] = Math.max(0, (d.developmentSpend[command.tileIndex] ?? 0) - originalCost);
+
+  const payerMut = playerOf(d, payer);
+  payerMut.cash += refund;
+  const applied = Math.min(payerMut.cash, amountRemaining);
+  payerMut.cash -= applied;
+  playerOf(d, owedTo).cash += applied;
+
+  emit(d, { type: 'DEVELOPMENT_LIQUIDATED', player: payer, tileIndex: command.tileIndex, level: newLevel, refund, appliedToObligation: applied });
+
+  const stillOwed = amountRemaining - applied;
+  if (stillOwed > 0) {
+    d.phase = { kind: 'obligation', payer, owedTo, tileIndex: originTileIndex, amountRemaining: stillOwed };
+  } else {
+    emit(d, { type: 'OBLIGATION_SETTLED', payer, owedTo, tileIndex: originTileIndex });
+    d.phase = { kind: 'turn', activePlayer: payer, step: { kind: 'actions', developmentsThisTurn: 0 } };
+  }
+  return ok(d);
+}
+
 // ---------------------------------------------------------------------------
 // legalCommands / whoseDecision
 // ---------------------------------------------------------------------------
 
 export function legalCommands(state: GameState, actor: Actor): readonly Command[] {
-  if (state.phase.kind === 'lobby') return actor === 'host' ? [{ type: 'START_MATCH', by: 'host' }] : [];
-  if (actor !== state.phase.activePlayer) return [];
-  const by = actor;
-  const step = state.phase.step;
+  switch (state.phase.kind) {
+    case 'lobby':
+      return actor === 'host' ? [{ type: 'START_MATCH', by: 'host' }] : [];
 
-  switch (step.kind) {
-    case 'roll':
-      return [{ type: 'ADVANCE', by }];
-
-    case 'buy_or_decline': {
-      const tile = districtAt(state.board, step.tileIndex);
-      const player = state.players.find((p) => p.id === by);
+    case 'obligation': {
+      const { payer } = state.phase;
+      if (actor !== payer) return [];
+      // No END_TURN, no other turn command — the rescue sequence resolves
+      // atomically before the turn can proceed (§25.6). If the payer has
+      // nothing left to liquidate, this deterministically returns [] — a
+      // known, documented boundary of this slice (pledging/credit/
+      // bankruptcy, §25.6 steps 3–5, don't exist yet — see README.md).
       const out: Command[] = [];
-      if (player && player.cash >= tile.price) out.push({ type: 'BUY_DISTRICT', by, tileIndex: step.tileIndex });
-      out.push({ type: 'DECLINE_DISTRICT', by, tileIndex: step.tileIndex });
+      for (const tile of state.board) {
+        if (tile.kind !== 'district' || state.ownership[tile.index] !== payer) continue;
+        const level = (state.development[tile.index] ?? 0) as DevelopmentLevel;
+        if (level > 0) out.push({ type: 'LIQUIDATE_DEVELOPMENT', by: payer, tileIndex: tile.index });
+      }
       return out;
     }
 
-    case 'actions': {
-      const out: Command[] = [];
-      if (step.developmentsThisTurn < DEVELOPMENTS_PER_TURN) {
-        const player = state.players.find((p) => p.id === by);
-        if (player) {
-          for (const tile of state.board) {
-            if (tile.kind !== 'district' || state.ownership[tile.index] !== by) continue;
-            const level = (state.development[tile.index] ?? 0) as DevelopmentLevel;
-            if (!canDevelop(level)) continue;
-            if (player.cash < developmentCostFor(level)) continue;
-            out.push({ type: 'DEVELOP_DISTRICT', by, tileIndex: tile.index });
+    case 'turn': {
+      if (actor !== state.phase.activePlayer) return [];
+      const by = actor;
+      const step = state.phase.step;
+
+      switch (step.kind) {
+        case 'roll':
+          return [{ type: 'ADVANCE', by }];
+
+        case 'buy_or_decline': {
+          const tile = districtAt(state.board, step.tileIndex);
+          const player = state.players.find((p) => p.id === by);
+          const out: Command[] = [];
+          if (player && player.cash >= tile.price) out.push({ type: 'BUY_DISTRICT', by, tileIndex: step.tileIndex });
+          out.push({ type: 'DECLINE_DISTRICT', by, tileIndex: step.tileIndex });
+          return out;
+        }
+
+        case 'actions': {
+          const out: Command[] = [];
+          if (step.developmentsThisTurn < DEVELOPMENTS_PER_TURN) {
+            const player = state.players.find((p) => p.id === by);
+            if (player) {
+              for (const tile of state.board) {
+                if (tile.kind !== 'district' || state.ownership[tile.index] !== by) continue;
+                const level = (state.development[tile.index] ?? 0) as DevelopmentLevel;
+                if (!canDevelop(level)) continue;
+                if (player.cash < developmentCostFor(level)) continue;
+                out.push({ type: 'DEVELOP_DISTRICT', by, tileIndex: tile.index });
+              }
+            }
           }
+          out.push({ type: 'END_TURN', by });
+          return out;
         }
       }
-      out.push({ type: 'END_TURN', by });
-      return out;
     }
   }
 }
 
 export function whoseDecision(state: GameState): Actor | null {
-  return state.phase.kind === 'lobby' ? 'host' : state.phase.activePlayer;
+  switch (state.phase.kind) {
+    case 'lobby':
+      return 'host';
+    case 'obligation':
+      return state.phase.payer;
+    case 'turn':
+      return state.phase.activePlayer;
+  }
 }
 
 // ---------------------------------------------------------------------------

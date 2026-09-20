@@ -49,12 +49,22 @@ function resolveLanding(d: Draft, id: PlayerId, index: number): void {
 
   if (owner !== id) {
     const amount = incomeFor(d, index);
-    // §25.3: no cap, no debt conversion in this slice — the full payment is
-    // real and cash may go negative. The rescue sequence that makes this
-    // survivable is a later phase (see README.md); this is a known, documented gap.
-    playerOf(d, id).cash -= amount;
-    playerOf(d, owner).cash += amount;
-    emit(d, { type: 'INCOME_PAID', payer: id, owner, tileIndex: index, amount });
+    // §25.3: no cap — the full amount is a real obligation. §25.6 (Phase
+    // C2): cash covers as much as it can (never going negative); any
+    // shortfall opens the rescue sequence instead of being silently written
+    // off or left as negative cash.
+    const payer = playerOf(d, id);
+    const paid = Math.min(payer.cash, amount);
+    payer.cash -= paid;
+    playerOf(d, owner).cash += paid;
+    if (paid > 0) emit(d, { type: 'INCOME_PAID', payer: id, owner, tileIndex: index, amount: paid });
+
+    const remaining = amount - paid;
+    if (remaining > 0) {
+      emit(d, { type: 'OBLIGATION_OPENED', payer: id, owedTo: owner, tileIndex: index, amountRemaining: remaining });
+      d.phase = { kind: 'obligation', payer: id, owedTo: owner, tileIndex: index, amountRemaining: remaining };
+      return;
+    }
   }
   d.phase = { kind: 'turn', activePlayer: id, step: { kind: 'actions', developmentsThisTurn: 0 } };
 }

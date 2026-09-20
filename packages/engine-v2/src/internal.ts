@@ -9,7 +9,14 @@
  */
 
 import { districtsOf } from './board.ts';
-import { DEVELOPMENT_COST, DEVELOPMENT_INCOME_MULTIPLIER, MAX_DEVELOPMENT_LEVEL, NETWORK_BONUS_MULTIPLIER, UNIT_FRACTION } from './constants.ts';
+import {
+  DEVELOPMENT_COST,
+  DEVELOPMENT_INCOME_MULTIPLIER,
+  DEVELOPMENT_LIQUIDATION_REFUND_RATIO,
+  MAX_DEVELOPMENT_LEVEL,
+  NETWORK_BONUS_MULTIPLIER,
+  UNIT_FRACTION,
+} from './constants.ts';
 import type { DevelopmentLevel } from './constants.ts';
 import { fraction } from './money.ts';
 import type { Board, Credits, DistrictTile, GameEvent, GameState, NetworkId, Phase, PlayerId, RngState, TileIndex } from './types.ts';
@@ -24,6 +31,10 @@ export interface MutablePlayer {
   displayName: string;
   cash: Credits;
   position: TileIndex;
+  /** PROPOSED/TEMPORARY foundational state (Phase C1) — see types.ts's PlayerState.active. */
+  active: boolean;
+  /** PROPOSED/TEMPORARY foundational state (Phase C1) — see types.ts's PlayerState.debt. */
+  debt: Credits;
 }
 
 export interface Draft {
@@ -36,6 +47,8 @@ export interface Draft {
   ownership: Record<TileIndex, PlayerId>;
   development: Record<TileIndex, DevelopmentLevel>;
   developmentSpend: Record<TileIndex, Credits>;
+  /** PROPOSED/TEMPORARY foundational state (Phase C1) — see types.ts's GameState.pledged. */
+  pledged: Record<TileIndex, boolean>;
   eventLog: GameEvent[];
   nextSeq: number;
   /** Events produced by the current applyCommand call. */
@@ -53,6 +66,7 @@ export function toDraft(state: GameState): Draft {
     ownership: { ...state.ownership },
     development: { ...state.development },
     developmentSpend: { ...state.developmentSpend },
+    pledged: { ...state.pledged },
     eventLog: state.eventLog.slice(),
     nextSeq: state.nextSeq,
     newEvents: [],
@@ -71,6 +85,7 @@ export function fromDraft(d: Draft): GameState {
     ownership: d.ownership,
     development: d.development,
     developmentSpend: d.developmentSpend,
+    pledged: d.pledged,
     eventLog: d.eventLog,
     nextSeq: d.nextSeq,
   };
@@ -101,8 +116,13 @@ export function districtAt(board: Board, index: TileIndex): DistrictTile {
 // Networks / income (§25.3, §25.5)
 // ---------------------------------------------------------------------------
 
-export function ownsFullNetwork(s: Pick<GameState, 'ownership'>, owner: PlayerId, network: NetworkId): boolean {
-  return districtsOf(network).every((i) => s.ownership[i] === owner);
+/**
+ * §25.5: a network is complete only when the owner holds all three districts
+ * AND none of the three is currently pledged — a pledged member suspends the
+ * bonus for the whole network, not just itself (Phase C1 extension).
+ */
+export function ownsFullNetwork(s: Pick<GameState, 'ownership' | 'pledged'>, owner: PlayerId, network: NetworkId): boolean {
+  return districtsOf(network).every((i) => s.ownership[i] === owner && !s.pledged[i]);
 }
 
 /**
@@ -110,11 +130,15 @@ export function ownsFullNetwork(s: Pick<GameState, 'ownership'>, owner: PlayerId
  * EventModifier ). EventModifier is always 1 in this slice (no economic
  * events yet, OQ-15) — folded in as the unit fraction so the formula's shape
  * already has a place for it later. No cap.
+ *
+ * §25.6 (Phase C1 extension): a pledged district produces no income at all,
+ * regardless of development or network status.
  */
-export function incomeFor(s: Pick<GameState, 'board' | 'ownership' | 'development'>, tileIndex: TileIndex): Credits {
+export function incomeFor(s: Pick<GameState, 'board' | 'ownership' | 'development' | 'pledged'>, tileIndex: TileIndex): Credits {
   const tile = districtAt(s.board, tileIndex);
   const owner = s.ownership[tileIndex];
   if (owner === undefined) return 0;
+  if (s.pledged[tileIndex]) return 0;
   const level = s.development[tileIndex] ?? 0;
   const dev = DEVELOPMENT_INCOME_MULTIPLIER[level];
   const net = ownsFullNetwork(s, owner, tile.network) ? NETWORK_BONUS_MULTIPLIER : UNIT_FRACTION;
@@ -142,4 +166,21 @@ export function developmentCostFor(currentLevel: DevelopmentLevel): Credits {
 
 export function canDevelop(level: DevelopmentLevel): boolean {
   return level < MAX_DEVELOPMENT_LEVEL;
+}
+
+// ---------------------------------------------------------------------------
+// Development liquidation (§25.6 step 2, Phase C2)
+// ---------------------------------------------------------------------------
+
+/**
+ * ₡ refunded for removing one development level, landing at `levelAfter`
+ * (the level *after* the removal — 0, 1, or 2). §25.6: ~50% of the ₡
+ * originally spent to reach the level being removed — i.e. exactly
+ * `developmentCostFor(levelAfter)`, the same lookup `DEVELOP_DISTRICT` uses,
+ * read in reverse. Uses DEVELOPMENT_LIQUIDATION_REFUND_RATIO — the one
+ * place that constant is read.
+ */
+export function liquidationRefundFor(levelAfter: Exclude<DevelopmentLevel, 3>): Credits {
+  const originalCost = developmentCostFor(levelAfter);
+  return fraction(originalCost, DEVELOPMENT_LIQUIDATION_REFUND_RATIO.numerator, DEVELOPMENT_LIQUIDATION_REFUND_RATIO.denominator);
 }

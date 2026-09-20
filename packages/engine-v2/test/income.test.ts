@@ -35,7 +35,7 @@ test('income: development multiplies income (Level 1 = 1.5x, floored)', () => {
   assert.equal(incomeFor(s, 1), 60); // 20 * 3.0
 });
 
-test('income: has no payment cap — a payer with insufficient cash still pays in full, and cash may go negative', () => {
+test('income: has no payment cap — the full amount is owed even when cash falls short; cash floors at 0 and the shortfall opens an obligation (Phase C2, §25.6), never goes negative', () => {
   let s = started();
   const owner = active(s);
   s = own(s, owner, 10, 3); // Cloud (Technology, premium, base 65) fully developed: floor(65*3) = 195
@@ -44,8 +44,15 @@ test('income: has no payment cap — a payer with insufficient cash still pays i
   s = { ...s, phase: { kind: 'turn', activePlayer: next, step: { kind: 'roll', dice: [1, 1] } } };
   const r = moveBy(s, 9, 1); // 9 -> 10
   const paid = eventsOf(r.events, 'INCOME_PAID')[0]!;
-  assert.equal(paid.amount, 195, 'the full, uncapped amount is charged');
-  assert.equal(player(r.state, next).cash, 50 - 195, 'cash is allowed to go negative — no cap, no debt conversion in this slice');
+  assert.equal(paid.amount, 50, 'only what cash actually covered is transferred now');
+  assert.equal(player(r.state, next).cash, 0, 'cash floors at exactly 0 — never negative');
+  const opened = eventsOf(r.events, 'OBLIGATION_OPENED')[0]!;
+  assert.deepEqual(
+    { payer: opened.payer, owedTo: opened.owedTo, tileIndex: opened.tileIndex, amountRemaining: opened.amountRemaining },
+    { payer: next, owedTo: owner, tileIndex: 10, amountRemaining: 145 },
+    'the full, uncapped remainder (195 - 50) becomes an obligation, not forgiven and not converted to negative cash',
+  );
+  assert.deepEqual(r.state.phase, { kind: 'obligation', payer: next, owedTo: owner, tileIndex: 10, amountRemaining: 145 });
 });
 
 test('network bonus: a completed network pays +25% (floored) on each of its districts', () => {

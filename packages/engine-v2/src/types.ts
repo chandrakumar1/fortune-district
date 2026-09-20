@@ -72,6 +72,21 @@ export interface PlayerState {
   readonly displayName: string;
   readonly cash: Credits;
   readonly position: TileIndex;
+  /**
+   * Whether the player is still part of active economic play
+   * (docs/GAME_DESIGN_V0.2.md §4, §25.9) — positive framing, not a
+   * "bankrupt" flag. PROPOSED/TEMPORARY foundational state (Phase C1):
+   * always `true` in this slice — nothing can set it `false` yet, since
+   * bankruptcy itself is a later Phase C slice.
+   */
+  readonly active: boolean;
+  /**
+   * Outstanding emergency-credit repayment balance (§25.6, §25.10) — the
+   * only debt-like ledger in v0.2. PROPOSED/TEMPORARY foundational state
+   * (Phase C1): always `0` in this slice — nothing can draw emergency
+   * credit or incur debt yet.
+   */
+  readonly debt: Credits;
 }
 
 // ---------------------------------------------------------------------------
@@ -90,8 +105,30 @@ export type TurnStep =
  * No `'ended'` variant in this slice: nothing here can end a match. v0.2's
  * actual end condition (one financially active player remains) depends on
  * bankruptcy, which is not implemented yet — see README.md.
+ *
+ * `'obligation'` (Phase C2 — §25.6): entered when a landing payment exceeds
+ * the payer's cash. The turn does not proceed to the action window until the
+ * shortfall is covered by liquidating development — the only rescue step
+ * implemented so far. Pledging/emergency credit/bankruptcy (§25.6 steps
+ * 3–5) do not exist yet, so if a player has nothing left to liquidate and
+ * still owes something, the match deterministically stays in this phase
+ * with no legal command available — a known, documented boundary of this
+ * slice, not a bug (see README.md).
  */
-export type Phase = { readonly kind: 'lobby' } | { readonly kind: 'turn'; readonly activePlayer: PlayerId; readonly step: TurnStep };
+export type Phase =
+  | { readonly kind: 'lobby' }
+  | { readonly kind: 'turn'; readonly activePlayer: PlayerId; readonly step: TurnStep }
+  | {
+      readonly kind: 'obligation';
+      /** The player who owes the remainder — always whoever was already the active player. */
+      readonly payer: PlayerId;
+      /** The district owner still owed the remainder. */
+      readonly owedTo: PlayerId;
+      /** The district whose landing payment created this obligation (for reference/telegraphing). */
+      readonly tileIndex: TileIndex;
+      /** ₡ still owed after cash and any liquidation so far. Always > 0 while this phase is active. */
+      readonly amountRemaining: Credits;
+    };
 
 // ---------------------------------------------------------------------------
 // Randomness — same design as packages/engine (ADR-0001), written independently
@@ -127,6 +164,14 @@ export interface GameState {
   readonly development: Readonly<Record<TileIndex, import('./constants.ts').DevelopmentLevel>>;
   /** tileIndex → cumulative ₡ spent developing it (still standing). Absent = 0. */
   readonly developmentSpend: Readonly<Record<TileIndex, Credits>>;
+  /**
+   * tileIndex → whether the district is currently pledged (§25.6). Ownership
+   * is unaffected by pledging: a pledged district's owner does not change,
+   * only this flag. PROPOSED/TEMPORARY foundational state (Phase C1):
+   * populated `false` for every district at match creation; nothing can set
+   * it `true` yet, since pledging itself is a later Phase C slice.
+   */
+  readonly pledged: Readonly<Record<TileIndex, boolean>>;
   /** Append-only. */
   readonly eventLog: readonly GameEvent[];
   /** Next event sequence number. */
@@ -147,7 +192,9 @@ export type Command =
   | (BaseCommand & { readonly type: 'BUY_DISTRICT'; readonly tileIndex: TileIndex })
   | (BaseCommand & { readonly type: 'DECLINE_DISTRICT'; readonly tileIndex: TileIndex })
   | (BaseCommand & { readonly type: 'DEVELOP_DISTRICT'; readonly tileIndex: TileIndex })
-  | (BaseCommand & { readonly type: 'END_TURN' });
+  | (BaseCommand & { readonly type: 'END_TURN' })
+  /** §25.6 step 2, Phase C2. Only legal while `phase.kind === 'obligation'`; removes one development level from an owned district. */
+  | (BaseCommand & { readonly type: 'LIQUIDATE_DEVELOPMENT'; readonly tileIndex: TileIndex });
 
 export type CommandType = Command['type'];
 
@@ -176,6 +223,12 @@ export type GameEvent =
   | (BaseEvent & { readonly type: 'DISTRICT_OFFERED'; readonly player: PlayerId; readonly tileIndex: TileIndex })
   | (BaseEvent & { readonly type: 'DISTRICT_PURCHASED'; readonly player: PlayerId; readonly tileIndex: TileIndex; readonly price: Credits })
   | (BaseEvent & { readonly type: 'DISTRICT_DECLINED'; readonly player: PlayerId; readonly tileIndex: TileIndex })
+  /**
+   * `amount` is however much was actually transferred right now — it may be
+   * less than the district's full computed income (§25.3) if the payer's
+   * cash didn't cover it (Phase C2: the remainder becomes an obligation,
+   * `OBLIGATION_OPENED`). Emitted only when `amount > 0`.
+   */
   | (BaseEvent & {
       readonly type: 'INCOME_PAID';
       readonly payer: PlayerId;
@@ -190,7 +243,26 @@ export type GameEvent =
       readonly level: import('./constants.ts').DevelopmentLevel;
       readonly cost: Credits;
     })
-  | (BaseEvent & { readonly type: 'TURN_ENDED'; readonly player: PlayerId });
+  | (BaseEvent & { readonly type: 'TURN_ENDED'; readonly player: PlayerId })
+  /** §25.6, Phase C2. A landing payment exceeded the payer's cash; `amountRemaining` is the shortfall entering the rescue sequence. */
+  | (BaseEvent & {
+      readonly type: 'OBLIGATION_OPENED';
+      readonly payer: PlayerId;
+      readonly owedTo: PlayerId;
+      readonly tileIndex: TileIndex;
+      readonly amountRemaining: Credits;
+    })
+  /** §25.6 step 2, Phase C2. `level` is the resulting level after removal; `refund` is the full ~50% refund; `appliedToObligation` is however much of it went toward the debt (the rest becomes ordinary free cash if the refund overshoots what's owed). */
+  | (BaseEvent & {
+      readonly type: 'DEVELOPMENT_LIQUIDATED';
+      readonly player: PlayerId;
+      readonly tileIndex: TileIndex;
+      readonly level: import('./constants.ts').DevelopmentLevel;
+      readonly refund: Credits;
+      readonly appliedToObligation: Credits;
+    })
+  /** §25.6, Phase C2. The obligation opened at `tileIndex` has been fully covered; the turn resumes normally. */
+  | (BaseEvent & { readonly type: 'OBLIGATION_SETTLED'; readonly payer: PlayerId; readonly owedTo: PlayerId; readonly tileIndex: TileIndex });
 
 export type GameEventType = GameEvent['type'];
 
@@ -205,6 +277,7 @@ export type RuleViolationCode =
   | 'INSUFFICIENT_FUNDS'
   | 'DISTRICT_NOT_AVAILABLE'
   | 'DEVELOPMENT_NOT_ALLOWED'
+  | 'LIQUIDATION_NOT_ALLOWED'
   | 'INVALID_PLAYER_COUNT'
   | 'MATCH_ALREADY_STARTED';
 
