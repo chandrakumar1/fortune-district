@@ -22,6 +22,52 @@ test('pledgeValueFor: exactly 50% of the fixed tier price, floored', () => {
   assert.equal(pledgeValueFor(375), 187); // premium
 });
 
+// ---------------------------------------------------------------------------
+// Rescue-order enforcement at the handler level (hardening pass): matches
+// legalCommands' own priority — liquidation before pledge — so a client
+// can't bypass the intended sequence by issuing PLEDGE_DISTRICT directly.
+// ---------------------------------------------------------------------------
+
+test('pledge: a direct PLEDGE_DISTRICT is rejected while a legal LIQUIDATE_DEVELOPMENT option remains on a different owned district', () => {
+  let s = started();
+  const payer = s.players[0]!.id;
+  const owedTo = otherOf(s, payer);
+  s = own(s, payer, 5, 1, 90); // developed — a liquidation option exists elsewhere
+  s = own(s, payer, 10); // undeveloped, unpledged — the pledge target
+  s = inObligation(s, payer, owedTo, 10, 50);
+  const code = mustFail(applyCommand(s, { type: 'PLEDGE_DISTRICT', by: payer, tileIndex: 10 }));
+  assert.equal(code, 'PLEDGE_NOT_ALLOWED');
+});
+
+test("pledge: becomes legal again once every other district's liquidation option is exhausted", () => {
+  let s = started();
+  const payer = s.players[0]!.id;
+  const owedTo = otherOf(s, payer);
+  s = own(s, payer, 5, 1, 90);
+  s = own(s, payer, 10);
+  s = inObligation(s, payer, owedTo, 10, 50);
+
+  // Still blocked before tile 5 is liquidated.
+  assert.equal(mustFail(applyCommand(s, { type: 'PLEDGE_DISTRICT', by: payer, tileIndex: 10 })), 'PLEDGE_NOT_ALLOWED');
+
+  const afterLiquidation = apply(s, { type: 'LIQUIDATE_DEVELOPMENT', by: payer, tileIndex: 5 }).state;
+  assert.deepEqual(afterLiquidation.phase.kind === 'obligation' ? afterLiquidation.phase.amountRemaining : null, 5, 'obligation still open, not yet a pledge concern');
+
+  const r = apply(afterLiquidation, { type: 'PLEDGE_DISTRICT', by: payer, tileIndex: 10 });
+  assert.equal(r.state.pledged[10], true);
+});
+
+test('pledge: pledging a district that still holds ITS OWN development remains legal (auto-liquidated inline) even though a liquidation option technically "exists" — the target is excluded from the check', () => {
+  let s = started();
+  const payer = s.players[0]!.id;
+  const owedTo = otherOf(s, payer);
+  s = own(s, payer, 10, 2, 265); // the ONLY owned district, still developed
+  s = inObligation(s, payer, owedTo, 10, 500);
+  const r = apply(s, { type: 'PLEDGE_DISTRICT', by: payer, tileIndex: 10 });
+  assert.equal(eventsOf(r.events, 'DEVELOPMENT_LIQUIDATED').length, 2, 'its own development was auto-liquidated, not blocked');
+  assert.equal(r.state.pledged[10], true);
+});
+
 test('pledge: cannot pledge a district you do not own', () => {
   let s = started();
   const owner = s.players[0]!.id;
@@ -110,7 +156,7 @@ test('pledge: obligation remains open (unresolved) when pledge proceeds are insu
   s = inObligation(s, payer, owedTo, 10, 500); // far more than 187
   const r = apply(s, { type: 'PLEDGE_DISTRICT', by: payer, tileIndex: 10 });
   assert.equal(eventsOf(r.events, 'OBLIGATION_SETTLED').length, 0);
-  assert.deepEqual(r.state.phase, { kind: 'obligation', payer, owedTo, tileIndex: 10, amountRemaining: 500 - 187 });
+  assert.deepEqual(r.state.phase, { kind: 'obligation', payer, owedTo, tileIndex: 10, amountRemaining: 500 - 187, emergencyCreditUsed: false });
   assert.equal(player(r.state, payer).cash, 0);
 });
 
@@ -139,7 +185,7 @@ test('pledge: a developed district is auto-liquidated first (one DEVELOPMENT_LIQ
   // Total proceeds: 87 + 45 + 187 = 319, all <= 500 remaining, so all applied.
   const totalApplied = liquidations.reduce((sum, e) => sum + e.appliedToObligation, 0) + pledged.appliedToObligation;
   assert.equal(totalApplied, 319);
-  assert.deepEqual(r.state.phase, { kind: 'obligation', payer, owedTo, tileIndex: 10, amountRemaining: 500 - 319 });
+  assert.deepEqual(r.state.phase, { kind: 'obligation', payer, owedTo, tileIndex: 10, amountRemaining: 500 - 319, emergencyCreditUsed: false });
 });
 
 test('pledge: developmentSpend is reduced by the original development cost, not the discounted refund', () => {
@@ -191,20 +237,27 @@ test('pledge: does not touch DEVELOPMENTS_PER_TURN accounting — the phase has 
   assert.deepEqual(r.state.phase, { kind: 'turn', activePlayer: payer, step: { kind: 'actions', developmentsThisTurn: 0 } });
 });
 
-test('pledge: legalCommands offers PLEDGE_DISTRICT for owned, unpledged districts during an obligation, developed or not', () => {
+test('pledge: legalCommands offers PLEDGE_DISTRICT for owned, unpledged districts only once no liquidation option remains (Phase C5 strict rescue order)', () => {
   let s = started();
   const payer = s.players[0]!.id;
   const owedTo = otherOf(s, payer);
-  s = own(s, payer, 10, 1, 90); // developed
+  s = own(s, payer, 10, 1, 90); // developed — a liquidation option exists
   s = own(s, payer, 5); // undeveloped
   s = pledge(s, 2, true); // not owned by payer, irrelevant
   s = inObligation(s, payer, owedTo, 10, 500);
 
-  const cmds = legalCommands(s, payer);
+  // While tile 10 still has development to liquidate, pledge is not offered
+  // at all — not even for the unrelated, already-undeveloped tile 5.
+  let cmds = legalCommands(s, payer);
+  assert.deepEqual(cmds, [{ type: 'LIQUIDATE_DEVELOPMENT', by: payer, tileIndex: 10 }]);
+
+  // Once liquidation is exhausted (tile 10 driven to Level 0), pledge becomes
+  // available for every owned, unpledged district.
+  s = own(s, payer, 10, 0, 0);
+  cmds = legalCommands(s, payer);
   const pledgeTiles = cmds.filter((c) => c.type === 'PLEDGE_DISTRICT').map((c) => (c as { tileIndex: number }).tileIndex);
   assert.deepEqual(pledgeTiles.sort((a, b) => a - b), [5, 10]);
-  const liquidateTiles = cmds.filter((c) => c.type === 'LIQUIDATE_DEVELOPMENT').map((c) => (c as { tileIndex: number }).tileIndex);
-  assert.deepEqual(liquidateTiles, [10]);
+  assert.equal(cmds.some((c) => c.type === 'LIQUIDATE_DEVELOPMENT'), false);
 });
 
 test('pledge: JSON round-trip is lossless after pledging', () => {

@@ -8,13 +8,25 @@
  */
 
 import { BOARD } from './board.ts';
-import { DEVELOPMENTS_PER_TURN, MAX_PLAYERS, MIN_PLAYERS, STARTING_CASH } from './constants.ts';
+import { DEVELOPMENTS_PER_TURN, EMERGENCY_CREDIT_MAX_DRAWN, MAX_PLAYERS, MIN_PLAYERS, STARTING_CASH } from './constants.ts';
 import type { DevelopmentLevel } from './constants.ts';
-import { canDevelop, developmentCostFor, districtAt, emit, fromDraft, liquidationRefundFor, pledgeRecoveryCostFor, pledgeValueFor, playerOf, toDraft } from './internal.ts';
+import {
+  canDevelop,
+  developmentCostFor,
+  districtAt,
+  emergencyCreditDebtFor,
+  emit,
+  fromDraft,
+  liquidationRefundFor,
+  pledgeRecoveryCostFor,
+  pledgeValueFor,
+  playerOf,
+  toDraft,
+} from './internal.ts';
 import type { Draft, MutablePlayer } from './internal.ts';
 import { createRng, shuffle } from './rng.ts';
 import { endTurn, moveAndResolve, startTurn } from './turn.ts';
-import type { Actor, ApplyResult, Command, Credits, GameState, MatchConfig, RuleViolationCode, TileIndex } from './types.ts';
+import type { Actor, ApplyResult, Command, Credits, GameState, MatchConfig, PlayerId, RuleViolationCode, TileIndex } from './types.ts';
 
 // ---------------------------------------------------------------------------
 // createInitialState
@@ -76,6 +88,8 @@ export function applyCommand(state: GameState, command: Command): ApplyResult {
       return obligationCommand(state, command);
     case 'PLEDGE_DISTRICT':
       return pledgeCommand(state, command);
+    case 'DRAW_EMERGENCY_CREDIT':
+      return emergencyCreditCommand(state, command);
     default:
       return fail('UNKNOWN_COMMAND', `Unknown command ${(command as { type: string }).type}.`, command);
   }
@@ -206,6 +220,29 @@ function applyRescueCash(payerMut: MutablePlayer, owedToMut: MutablePlayer, refu
 }
 
 /**
+ * Every currently-legal LIQUIDATE_DEVELOPMENT / PLEDGE_DISTRICT command for
+ * `payer` — the same district scan `legalCommands` needs for its strict
+ * rescue-order listing (§25.6: cash → liquidate → pledge → credit →
+ * bankruptcy), and that DRAW_EMERGENCY_CREDIT's own validation needs to
+ * confirm both are genuinely exhausted before credit is a "last resort."
+ * Shared so the two never drift out of sync.
+ */
+function rescueDistrictOptions(
+  state: GameState,
+  payer: PlayerId,
+): { liquidations: Extract<Command, { type: 'LIQUIDATE_DEVELOPMENT' }>[]; pledges: Extract<Command, { type: 'PLEDGE_DISTRICT' }>[] } {
+  const liquidations: Extract<Command, { type: 'LIQUIDATE_DEVELOPMENT' }>[] = [];
+  const pledges: Extract<Command, { type: 'PLEDGE_DISTRICT' }>[] = [];
+  for (const tile of state.board) {
+    if (tile.kind !== 'district' || state.ownership[tile.index] !== payer) continue;
+    const level = (state.development[tile.index] ?? 0) as DevelopmentLevel;
+    if (level > 0) liquidations.push({ type: 'LIQUIDATE_DEVELOPMENT', by: payer, tileIndex: tile.index });
+    if (!state.pledged[tile.index]) pledges.push({ type: 'PLEDGE_DISTRICT', by: payer, tileIndex: tile.index });
+  }
+  return { liquidations, pledges };
+}
+
+/**
  * §25.6 step 2, Phase C2. Removes exactly one development level from a
  * district the payer owns and runs its refund through applyRescueCash. Does
  * not touch `step.developmentsThisTurn` — this phase has no `TurnStep` at
@@ -213,7 +250,7 @@ function applyRescueCash(payerMut: MutablePlayer, owedToMut: MutablePlayer, refu
  */
 function obligationCommand(state: GameState, command: Extract<Command, { type: 'LIQUIDATE_DEVELOPMENT' }>): ApplyResult {
   if (state.phase.kind !== 'obligation') return fail('WRONG_PHASE', 'No obligation is pending.', command);
-  const { payer, owedTo, tileIndex: originTileIndex, amountRemaining } = state.phase;
+  const { payer, owedTo, tileIndex: originTileIndex, amountRemaining, emergencyCreditUsed } = state.phase;
   if (command.by !== payer) return fail('NOT_YOUR_TURN', `Only ${payer} may resolve this obligation.`, command);
   if (state.ownership[command.tileIndex] !== payer) {
     return fail('LIQUIDATION_NOT_ALLOWED', 'You can only liquidate development on a district you own.', command);
@@ -233,7 +270,7 @@ function obligationCommand(state: GameState, command: Extract<Command, { type: '
   emit(d, { type: 'DEVELOPMENT_LIQUIDATED', player: payer, tileIndex: command.tileIndex, level: newLevel, refund, appliedToObligation: applied });
 
   if (stillOwed > 0) {
-    d.phase = { kind: 'obligation', payer, owedTo, tileIndex: originTileIndex, amountRemaining: stillOwed };
+    d.phase = { kind: 'obligation', payer, owedTo, tileIndex: originTileIndex, amountRemaining: stillOwed, emergencyCreditUsed };
   } else {
     emit(d, { type: 'OBLIGATION_SETTLED', payer, owedTo, tileIndex: originTileIndex });
     d.phase = { kind: 'turn', activePlayer: payer, step: { kind: 'actions', developmentsThisTurn: 0 } };
@@ -250,15 +287,31 @@ function obligationCommand(state: GameState, command: Extract<Command, { type: '
  * (§25.6). The pledge proceeds themselves then go through the same
  * cash-then-obligation step. Like LIQUIDATE_DEVELOPMENT, this never touches
  * `step.developmentsThisTurn` — there is no `TurnStep` in this phase.
+ *
+ * Rescue-order enforcement (hardening pass, §25.6: cash → liquidate →
+ * pledge → credit → bankruptcy): rejected while the payer has a legal
+ * LIQUIDATE_DEVELOPMENT option on some district OTHER than this pledge's own
+ * target. The target's own development is deliberately excluded from that
+ * check — pledging a still-developed district auto-liquidates it right here
+ * in the same action (see the loop below), which is exactly what §25.6
+ * describes ("pledging a district that still holds development
+ * auto-liquidates that development first"), not a way to dodge the order.
+ * This mirrors legalCommands' priority (liquidate before pledge) at the
+ * handler level too, so a client can't bypass the intended sequence by
+ * issuing PLEDGE_DISTRICT directly instead of what legalCommands offered.
  */
 function pledgeCommand(state: GameState, command: Extract<Command, { type: 'PLEDGE_DISTRICT' }>): ApplyResult {
   if (state.phase.kind !== 'obligation') return fail('WRONG_PHASE', 'No obligation is pending.', command);
-  const { payer, owedTo, tileIndex: originTileIndex, amountRemaining: initialAmountRemaining } = state.phase;
+  const { payer, owedTo, tileIndex: originTileIndex, amountRemaining: initialAmountRemaining, emergencyCreditUsed } = state.phase;
   if (command.by !== payer) return fail('NOT_YOUR_TURN', `Only ${payer} may resolve this obligation.`, command);
   const tile = state.board[command.tileIndex];
   if (!tile || tile.kind !== 'district') return fail('PLEDGE_NOT_ALLOWED', 'Only a district may be pledged.', command);
   if (state.ownership[command.tileIndex] !== payer) return fail('PLEDGE_NOT_ALLOWED', 'You can only pledge a district you own.', command);
   if (state.pledged[command.tileIndex]) return fail('PLEDGE_NOT_ALLOWED', 'This district is already pledged.', command);
+  const { liquidations } = rescueDistrictOptions(state, payer);
+  if (liquidations.some((c) => c.tileIndex !== command.tileIndex)) {
+    return fail('PLEDGE_NOT_ALLOWED', 'Liquidate development on your other districts before pledging while a liquidation option remains.', command);
+  }
 
   const d = toDraft(state);
   const payerMut = playerOf(d, payer);
@@ -285,7 +338,50 @@ function pledgeCommand(state: GameState, command: Extract<Command, { type: 'PLED
   emit(d, { type: 'DISTRICT_PLEDGED', player: payer, tileIndex: command.tileIndex, pledgeValue, appliedToObligation: pledgeStep.applied });
 
   if (amountRemaining > 0) {
-    d.phase = { kind: 'obligation', payer, owedTo, tileIndex: originTileIndex, amountRemaining };
+    d.phase = { kind: 'obligation', payer, owedTo, tileIndex: originTileIndex, amountRemaining, emergencyCreditUsed };
+  } else {
+    emit(d, { type: 'OBLIGATION_SETTLED', payer, owedTo, tileIndex: originTileIndex });
+    d.phase = { kind: 'turn', activePlayer: payer, step: { kind: 'actions', developmentsThisTurn: 0 } };
+  }
+  return ok(d);
+}
+
+/**
+ * §25.6 step 4, Phase C5. The final rescue action before the (not yet
+ * implemented) bankruptcy step. Only legal once the payer has genuinely
+ * exhausted LIQUIDATE_DEVELOPMENT and PLEDGE_DISTRICT (rescueDistrictOptions
+ * both empty) and hasn't already drawn credit for this crisis. Draws exactly
+ * `min(EMERGENCY_CREDIT_MAX_DRAWN, amountRemaining)` — never more than the
+ * facility's cap, never more than what's actually owed, so (unlike
+ * liquidation/pledge) this can never overshoot the obligation. Debt is 110%
+ * of whatever was actually drawn (emergencyCreditDebtFor), not a flat 550 —
+ * a partial draw owes proportionally less. No repayment mechanism exists in
+ * this slice (see README.md); `debt` only ever grows here.
+ */
+function emergencyCreditCommand(state: GameState, command: Extract<Command, { type: 'DRAW_EMERGENCY_CREDIT' }>): ApplyResult {
+  if (state.phase.kind !== 'obligation') return fail('WRONG_PHASE', 'No obligation is pending.', command);
+  const { payer, owedTo, tileIndex: originTileIndex, amountRemaining } = state.phase;
+  if (command.by !== payer) return fail('NOT_YOUR_TURN', `Only ${payer} may resolve this obligation.`, command);
+  if (state.phase.emergencyCreditUsed) {
+    return fail('EMERGENCY_CREDIT_NOT_ALLOWED', 'Emergency credit has already been drawn for this obligation.', command);
+  }
+  const { liquidations, pledges } = rescueDistrictOptions(state, payer);
+  if (liquidations.length > 0 || pledges.length > 0) {
+    return fail('EMERGENCY_CREDIT_NOT_ALLOWED', 'Liquidate development or pledge a district before drawing emergency credit.', command);
+  }
+
+  const drawAmount = Math.min(EMERGENCY_CREDIT_MAX_DRAWN, amountRemaining);
+  const debtIncurred = emergencyCreditDebtFor(drawAmount);
+
+  const d = toDraft(state);
+  const payerMut = playerOf(d, payer);
+  payerMut.debt += debtIncurred;
+
+  const { applied, remaining: stillOwed } = applyRescueCash(payerMut, playerOf(d, owedTo), drawAmount, amountRemaining);
+  emit(d, { type: 'EMERGENCY_CREDIT_DRAWN', player: payer, amountDrawn: drawAmount, debtIncurred, appliedToObligation: applied });
+
+  if (stillOwed > 0) {
+    d.phase = { kind: 'obligation', payer, owedTo, tileIndex: originTileIndex, amountRemaining: stillOwed, emergencyCreditUsed: true };
   } else {
     emit(d, { type: 'OBLIGATION_SETTLED', payer, owedTo, tileIndex: originTileIndex });
     d.phase = { kind: 'turn', activePlayer: payer, step: { kind: 'actions', developmentsThisTurn: 0 } };
@@ -303,21 +399,20 @@ export function legalCommands(state: GameState, actor: Actor): readonly Command[
       return actor === 'host' ? [{ type: 'START_MATCH', by: 'host' }] : [];
 
     case 'obligation': {
-      const { payer } = state.phase;
+      const { payer, emergencyCreditUsed } = state.phase;
       if (actor !== payer) return [];
       // No END_TURN, no other turn command — the rescue sequence resolves
-      // atomically before the turn can proceed (§25.6). If the payer owns
-      // nothing left to liquidate or pledge, this deterministically returns
-      // [] — a known, documented boundary of this slice (emergency credit/
-      // bankruptcy, §25.6 steps 4–5, don't exist yet — see README.md).
-      const out: Command[] = [];
-      for (const tile of state.board) {
-        if (tile.kind !== 'district' || state.ownership[tile.index] !== payer) continue;
-        const level = (state.development[tile.index] ?? 0) as DevelopmentLevel;
-        if (level > 0) out.push({ type: 'LIQUIDATE_DEVELOPMENT', by: payer, tileIndex: tile.index });
-        if (!state.pledged[tile.index]) out.push({ type: 'PLEDGE_DISTRICT', by: payer, tileIndex: tile.index });
-      }
-      return out;
+      // atomically before the turn can proceed (§25.6). Strict priority
+      // order (§25.6: cash → liquidate → pledge → credit → bankruptcy):
+      // liquidation while any remains, else pledge while any remains, else
+      // emergency credit once (if not already used this crisis), else []
+      // — the deterministic, rescue-required boundary of this slice until
+      // bankruptcy exists (see README.md).
+      const { liquidations, pledges } = rescueDistrictOptions(state, payer);
+      if (liquidations.length > 0) return liquidations;
+      if (pledges.length > 0) return pledges;
+      if (!emergencyCreditUsed) return [{ type: 'DRAW_EMERGENCY_CREDIT', by: payer }];
+      return [];
     }
 
     case 'turn': {
