@@ -62,7 +62,7 @@ function resolveLanding(d: Draft, id: PlayerId, index: number): void {
     const remaining = amount - paid;
     if (remaining > 0) {
       emit(d, { type: 'OBLIGATION_OPENED', payer: id, owedTo: owner, tileIndex: index, amountRemaining: remaining });
-      d.phase = { kind: 'obligation', payer: id, owedTo: owner, tileIndex: index, amountRemaining: remaining };
+      d.phase = { kind: 'obligation', payer: id, owedTo: owner, tileIndex: index, amountRemaining: remaining, emergencyCreditUsed: false };
       return;
     }
   }

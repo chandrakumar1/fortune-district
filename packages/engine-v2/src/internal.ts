@@ -13,6 +13,7 @@ import {
   DEVELOPMENT_COST,
   DEVELOPMENT_INCOME_MULTIPLIER,
   DEVELOPMENT_LIQUIDATION_REFUND_RATIO,
+  EMERGENCY_CREDIT_COST_MULTIPLIER,
   MAX_DEVELOPMENT_LEVEL,
   NETWORK_BONUS_MULTIPLIER,
   PLEDGE_RECOVERY_MULTIPLIER,
@@ -214,4 +215,18 @@ export function pledgeValueFor(price: Credits): Credits {
 export function pledgeRecoveryCostFor(price: Credits): Credits {
   const pledgeValue = pledgeValueFor(price);
   return fraction(pledgeValue, PLEDGE_RECOVERY_MULTIPLIER.numerator, PLEDGE_RECOVERY_MULTIPLIER.denominator);
+}
+
+// ---------------------------------------------------------------------------
+// Emergency credit (§25.6 step 4, Phase C5)
+// ---------------------------------------------------------------------------
+
+/**
+ * ₡ debt incurred for drawing `amountDrawn` of emergency credit: 110% of
+ * whatever was actually drawn (proportional, not the flat EMERGENCY_CREDIT_OWED
+ * — that constant only describes the FULL ₡500 case). Uses
+ * EMERGENCY_CREDIT_COST_MULTIPLIER — the one place that constant is read.
+ */
+export function emergencyCreditDebtFor(amountDrawn: Credits): Credits {
+  return fraction(amountDrawn, EMERGENCY_CREDIT_COST_MULTIPLIER.numerator, EMERGENCY_CREDIT_COST_MULTIPLIER.denominator);
 }

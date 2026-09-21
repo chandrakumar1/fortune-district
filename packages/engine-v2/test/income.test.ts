@@ -52,7 +52,7 @@ test('income: has no payment cap — the full amount is owed even when cash fall
     { payer: next, owedTo: owner, tileIndex: 10, amountRemaining: 145 },
     'the full, uncapped remainder (195 - 50) becomes an obligation, not forgiven and not converted to negative cash',
   );
-  assert.deepEqual(r.state.phase, { kind: 'obligation', payer: next, owedTo: owner, tileIndex: 10, amountRemaining: 145 });
+  assert.deepEqual(r.state.phase, { kind: 'obligation', payer: next, owedTo: owner, tileIndex: 10, amountRemaining: 145, emergencyCreditUsed: false });
 });
 
 test('network bonus: a completed network pays +25% (floored) on each of its districts', () => {

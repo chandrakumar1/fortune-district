@@ -77,9 +77,20 @@ export function actionsStep(state: GameState, developmentsThisTurn = 0): GameSta
  * exhausted before this phase opens (§25.6 step 1 always runs first), so
  * this matches the phase's actual invariant rather than leaving a
  * directly-constructed test state with unrealistic spare cash.
+ * `emergencyCreditUsed` defaults to `false` (§25.6 step 4, Phase C5) —
+ * matching a freshly-opened crisis — but can be overridden to construct a
+ * state where this crisis has already drawn its one allowed credit draw.
  */
-export function inObligation(state: GameState, payer: PlayerId, owedTo: PlayerId, tileIndex: TileIndex, amountRemaining: number, payerCash = 0): GameState {
-  return patchPlayer({ ...state, phase: { kind: 'obligation', payer, owedTo, tileIndex, amountRemaining } }, payer, { cash: payerCash });
+export function inObligation(
+  state: GameState,
+  payer: PlayerId,
+  owedTo: PlayerId,
+  tileIndex: TileIndex,
+  amountRemaining: number,
+  payerCash = 0,
+  emergencyCreditUsed = false,
+): GameState {
+  return patchPlayer({ ...state, phase: { kind: 'obligation', payer, owedTo, tileIndex, amountRemaining, emergencyCreditUsed } }, payer, { cash: payerCash });
 }
 
 export function own(state: GameState, id: PlayerId, tileIndex: TileIndex, level: DevelopmentLevel = 0, developmentSpend = 0): GameState {

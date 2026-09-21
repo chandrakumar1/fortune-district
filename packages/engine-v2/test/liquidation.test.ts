@@ -132,7 +132,7 @@ test('obligation: settles exactly once liquidation covers it — OBLIGATION_SETT
   // 87 (2->1) + 45 (1->0) = 132 exactly.
   let state = own(inObligation(s, payer, owedTo, 5, 132), payer, 5, 2, 90 + 175);
   let r = apply(state, { type: 'LIQUIDATE_DEVELOPMENT', by: payer, tileIndex: 5 });
-  assert.deepEqual(r.state.phase, { kind: 'obligation', payer, owedTo, tileIndex: 5, amountRemaining: 45 }, 'still short after the first liquidation');
+  assert.deepEqual(r.state.phase, { kind: 'obligation', payer, owedTo, tileIndex: 5, amountRemaining: 45, emergencyCreditUsed: false }, 'still short after the first liquidation');
   assert.equal(eventsOf(r.events, 'OBLIGATION_SETTLED').length, 0);
 
   r = apply(r.state, { type: 'LIQUIDATE_DEVELOPMENT', by: payer, tileIndex: 5 });
@@ -145,21 +145,31 @@ test('obligation: remains open (unresolved/rescue-required) when liquidation is 
   const { s, payer, owedTo } = setup();
   const state = own(inObligation(s, payer, owedTo, 5, 200), payer, 5, 1, 90); // only one level to liquidate here: refund 45
   const r = apply(state, { type: 'LIQUIDATE_DEVELOPMENT', by: payer, tileIndex: 5 });
-  assert.deepEqual(r.state.phase, { kind: 'obligation', payer, owedTo, tileIndex: 5, amountRemaining: 155 });
+  assert.deepEqual(r.state.phase, { kind: 'obligation', payer, owedTo, tileIndex: 5, amountRemaining: 155, emergencyCreditUsed: false });
   assert.equal(eventsOf(r.events, 'OBLIGATION_SETTLED').length, 0);
   // Nothing left to liquidate on tile 5 (now Level 0), but the player still
   // owns it unpledged — Phase C3 offers PLEDGE_DISTRICT as the next rescue
-  // step, so this is no longer the dead end it was before pledging existed.
+  // step. Under Phase C5's strict rescue order, pledge is offered exactly
+  // because liquidation is now exhausted (not simultaneously with it).
   assert.deepEqual(legalCommands(r.state, payer), [{ type: 'PLEDGE_DISTRICT', by: payer, tileIndex: 5 }]);
   assert.equal(whoseDecision(r.state), payer, 'the payer still "owns" the (currently unresolvable) decision');
 });
 
-test('obligation: is a true dead end (no legal command) only once the payer owns nothing left to liquidate or pledge — emergency credit/bankruptcy do not exist yet', () => {
+test('obligation: a propertyless payer — no liquidation, no pledge — still has emergency credit available (Phase C5); it is not the dead end it was before credit existed', () => {
   const { s, payer, owedTo } = setup();
   // The payer owns nothing at all in this scenario.
   const state = inObligation(s, payer, owedTo, 9, 200);
-  assert.deepEqual(legalCommands(state, payer), [], 'no legal command — the deterministic, rescue-required boundary of this slice');
+  assert.deepEqual(legalCommands(state, payer), [{ type: 'DRAW_EMERGENCY_CREDIT', by: payer }]);
   assert.equal(whoseDecision(state), payer);
+});
+
+test('obligation: is a true dead end (no legal command) only once liquidation, pledging, AND this crisis\'s emergency credit are all exhausted — bankruptcy does not exist yet', () => {
+  const { s, payer, owedTo } = setup();
+  // Owns nothing (no liquidation/pledge options) and has already drawn
+  // emergency credit once for this same crisis.
+  const state = inObligation(s, payer, owedTo, 9, 200, 0, true);
+  assert.deepEqual(legalCommands(state, payer), [], 'no legal command — the deterministic, rescue-required boundary of this slice');
+  assert.equal(whoseDecision(state), payer, 'the payer still "owns" the (currently unresolvable) decision');
 });
 
 test('obligation: a refund that overshoots the remaining amount pays it off exactly and the excess becomes ordinary free cash', () => {

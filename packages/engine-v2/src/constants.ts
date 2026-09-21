@@ -70,24 +70,25 @@ export const NETWORK_BONUS_MULTIPLIER: Fraction = { numerator: 5, denominator: 4
 export const UNIT_FRACTION: Fraction = { numerator: 1, denominator: 1 };
 
 // ---------------------------------------------------------------------------
-// Financial rescue sequence (§25.6 — PROPOSED/TEMPORARY: Phase C1 centralizes
-// these numbers here so Phase C2–C4 don't scatter them; none of them are
-// consumed by gameplay logic yet in this slice, except where an existing
-// pure helper (incomeFor, ownsFullNetwork) already needed pledge-awareness
-// for §25.5. Do not use these for anything beyond that until C2–C4 land.
+// Financial rescue sequence (§25.6 — PROPOSED/TEMPORARY numbers). Phase C1
+// centralized these here so C2–C5 wouldn't scatter them; all are now used:
+// liquidation (C2), pledging/recovery (C3/C4), emergency credit (C5).
 // ---------------------------------------------------------------------------
 
-/** PROPOSED/TEMPORARY — refund fraction when liquidating one development level (§25.6 step 2; Phase C2, not yet used). */
+/** PROPOSED/TEMPORARY — refund fraction when liquidating one development level (§25.6 step 2; Phase C2). */
 export const DEVELOPMENT_LIQUIDATION_REFUND_RATIO: Fraction = { numerator: 1, denominator: 2 };
 
-/** PROPOSED/TEMPORARY — pledge value as a fraction of the district's fixed tier price (§25.1, §25.6 step 3; Phase C3, not yet used). */
+/** PROPOSED/TEMPORARY — pledge value as a fraction of the district's fixed tier price (§25.1, §25.6 step 3; Phase C3). */
 export const PLEDGE_VALUE_MULTIPLIER: Fraction = { numerator: 1, denominator: 2 };
 
-/** PROPOSED/TEMPORARY — cost to recover a pledged district, as a fraction of the amount received when pledging it (§25.6; Phase C3, not yet used). */
+/** PROPOSED/TEMPORARY — cost to recover a pledged district, as a fraction of the amount received when pledging it (§25.6; Phase C4). */
 export const PLEDGE_RECOVERY_MULTIPLIER: Fraction = { numerator: 11, denominator: 10 };
 
-/** PROPOSED/TEMPORARY — maximum emergency credit drawn in one facility (§25.6 step 4; Phase C4, not yet used). Usage limits remain open — OQ-25. */
+/** PROPOSED/TEMPORARY — maximum emergency credit drawn in one crisis (§25.6 step 4; Phase C5). At most one draw per obligation — see PlayerState.debt / Phase's `emergencyCreditUsed`. */
 export const EMERGENCY_CREDIT_MAX_DRAWN = 500;
 
-/** PROPOSED/TEMPORARY — total repayment obligation for a full emergency-credit draw (§25.6 step 4; Phase C4, not yet used). */
+/** PROPOSED/TEMPORARY — total repayment obligation for a FULL (₡500) emergency-credit draw (§25.6 step 4; Phase C5) — i.e. EMERGENCY_CREDIT_MAX_DRAWN × EMERGENCY_CREDIT_COST_MULTIPLIER. A partial draw owes proportionally less; see `emergencyCreditDebtFor` in internal.ts, the only place EMERGENCY_CREDIT_COST_MULTIPLIER is read. */
 export const EMERGENCY_CREDIT_OWED = 550;
+
+/** PROPOSED/TEMPORARY — the ~10% liquidity cost of emergency credit, as an exact fraction (matches EMERGENCY_CREDIT_OWED / EMERGENCY_CREDIT_MAX_DRAWN = 550/500 = 11/10). Kept as its own constant, not reused from PLEDGE_RECOVERY_MULTIPLIER, even though the two currently share the same ~10% figure — they are independently tunable design numbers that happen to match, not one number wearing two names. */
+export const EMERGENCY_CREDIT_COST_MULTIPLIER: Fraction = { numerator: 11, denominator: 10 };
