@@ -159,10 +159,14 @@ function turnCommand(state: GameState, command: Command): ApplyResult {
       }
       const d = toDraft(state);
       emit(d, { type: 'DISTRICT_DECLINED', player: active, tileIndex: command.tileIndex });
-      // No auction system in this slice (see README.md): a decline simply
-      // leaves the district unowned. It re-enters the buy/decline flow the
-      // next time any player lands on it.
-      d.phase = { kind: 'turn', activePlayer: active, step: { kind: 'actions', developmentsThisTurn: 0 } };
+      // §25.2/§25.8, Phase C10: decline (explicit, or unaffordable — both
+      // funnel through this one command) sends the district to an
+      // IMMEDIATE sealed-bid auction, reusing the exact same mechanism
+      // bankruptcy's release already uses. Unlike bankruptcy, the
+      // declining player's own turn is still open — it resumes directly at
+      // 'actions' once the auction resolves, with no new roll and no new
+      // turn (see AuctionReturn in types.ts, closeAuction in auction.ts).
+      openAuction(d, command.tileIndex, [], { kind: 'resumeActions', player: active, developmentsThisTurn: 0 });
       return ok(d);
     }
 
@@ -408,9 +412,9 @@ function emergencyCreditCommand(state: GameState, command: Extract<Command, { ty
  * payer owns (outright or pledged) back to unowned — Level 0, no spend, not
  * pledged, matching the pristine pre-purchase representation exactly, since
  * §25.9 has them "re-enter play through the same auction mechanism as a
- * decline" (not implemented here — no auction system exists yet, see
- * README.md; the district simply becomes unowned, exactly like a decline
- * already leaves one). Discharges debt to `payer` alone (never transferred).
+ * decline" — see the `openAuction` call below (Phase C7; a decline now
+ * reuses the identical mechanism too, Phase C10 — see DECLINE_DISTRICT
+ * above). Discharges debt to `payer` alone (never transferred).
  * Marks the payer permanently inactive and closes the obligation — the
  * remainder goes unpaid, there is nothing left to collect it from. If this
  * leaves exactly one financially active player, the match ends (§2, §3);
@@ -457,14 +461,15 @@ function bankruptcyCommand(state: GameState, command: Extract<Command, { type: '
     d.phase = { kind: 'ended', winner: winner.id };
   } else if (released.length > 0) {
     // §25.9: released districts "re-enter play through the same auction
-    // mechanism as a decline" — §25.8 has a decline trigger an IMMEDIATE
-    // auction, so bankruptcy's release does the same here (Phase C7),
-    // rather than leaving them in unowned limbo. Auctioned in board-index
+    // mechanism as a decline" (§25.8) — Phase C7. Auctioned in board-index
     // order (the same order `released` was collected in) — a stable,
-    // deterministic choice, not an economic rule.
+    // deterministic choice, not an economic rule. Unlike a decline (Phase
+    // C10), bankruptcy ends the payer's own engagement entirely, so once
+    // the cascade finishes play resumes with a genuinely new turn for the
+    // next active seat, not a resumed one.
     const [first, ...rest] = released;
     const returnTo = nextActiveSeat(d.players, payerMut.seat);
-    openAuction(d, first!, rest, returnTo.id);
+    openAuction(d, first!, rest, { kind: 'startTurn', player: returnTo.id });
   } else {
     const next = nextActiveSeat(d.players, payerMut.seat);
     startTurn(d, next.id);

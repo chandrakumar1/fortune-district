@@ -23,12 +23,27 @@ test('purchase: buying an unowned district with sufficient cash succeeds, deduct
   assert.equal(r.state.phase.kind === 'turn' && r.state.phase.step.kind, 'actions');
 });
 
-test('purchase: declining leaves the district unowned and advances to the action window', () => {
+test('purchase: declining opens an immediate auction for the district (§25.2/§25.8, Phase C10) rather than leaving it unowned outright', () => {
   const s = land();
   const id = active(s);
   const r = apply(s, { type: 'DECLINE_DISTRICT', by: id, tileIndex: 1 });
-  assert.equal(r.state.ownership[1], undefined);
+  assert.equal(r.state.ownership[1], undefined, 'still unowned — the auction has not resolved yet');
   assert.equal(eventsOf(r.events, 'DISTRICT_DECLINED').length, 1);
+  assert.equal(r.state.phase.kind, 'auction');
+  assert.equal(r.state.phase.kind === 'auction' && r.state.phase.tileIndex, 1);
+  assert.equal(eventsOf(r.events, 'AUCTION_OPENED').length, 1, 'the decline immediately triggers a sealed-bid auction');
+});
+
+test('purchase: if the decline-triggered auction receives no bids, the district stays unowned and the SAME player resumes their turn at the action window', () => {
+  const s = land();
+  const id = active(s);
+  let r = apply(s, { type: 'DECLINE_DISTRICT', by: id, tileIndex: 1 });
+  const eligible = r.state.phase.kind === 'auction' ? r.state.phase.eligible : [];
+  for (const bidder of eligible) {
+    r = apply(r.state, { type: 'PASS_BID', by: bidder, tileIndex: 1 });
+  }
+  assert.equal(r.state.ownership[1], undefined);
+  assert.equal(r.state.phase.kind === 'turn' && r.state.phase.activePlayer, id, 'the declining player, not someone else, resumes');
   assert.equal(r.state.phase.kind === 'turn' && r.state.phase.step.kind, 'actions');
 });
 

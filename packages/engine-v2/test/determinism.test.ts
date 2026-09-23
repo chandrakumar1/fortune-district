@@ -45,11 +45,22 @@ test('determinism: replaying a recorded command log from the same seed reproduce
   let s = started(2, 123);
   const commands: Parameters<typeof applyCommand>[1][] = [];
   for (let i = 0; i < 6; i++) {
-    const id = active(s);
-    if (s.phase.kind !== 'turn') break;
-    const step = s.phase.step;
-    const cmd: Parameters<typeof applyCommand>[1] =
-      step.kind === 'roll' ? { type: 'ADVANCE', by: id } : step.kind === 'buy_or_decline' ? { type: 'DECLINE_DISTRICT', by: id, tileIndex: step.tileIndex } : { type: 'END_TURN', by: id };
+    const phase = s.phase;
+    let cmd: Parameters<typeof applyCommand>[1];
+    if (phase.kind === 'turn') {
+      const id = phase.activePlayer;
+      const step = phase.step;
+      cmd = step.kind === 'roll' ? { type: 'ADVANCE', by: id } : step.kind === 'buy_or_decline' ? { type: 'DECLINE_DISTRICT', by: id, tileIndex: step.tileIndex } : { type: 'END_TURN', by: id };
+    } else if (phase.kind === 'auction') {
+      // Phase C10: a decline can now open an auction mid-loop — every
+      // eligible player passes, so the replay stays deterministic and
+      // still exercises AUCTION_OPENED/BID_PASSED/AUCTION_RESOLVED.
+      const bidder = phase.eligible.find((p) => phase.bids[p] === undefined && !phase.passed.includes(p));
+      if (!bidder) break;
+      cmd = { type: 'PASS_BID', by: bidder, tileIndex: phase.tileIndex };
+    } else {
+      break;
+    }
     commands.push(cmd);
     s = apply(s, cmd).state;
   }

@@ -97,6 +97,29 @@ export interface PlayerState {
 // Turn sub-steps / phase machine
 // ---------------------------------------------------------------------------
 
+/**
+ * How play resumes once an auction (or queued cascade of auctions) finishes
+ * (§25.8, Phase C7/C10). Two distinct origins now reach the `'auction'`
+ * phase, and each resumes differently:
+ *
+ * - A **bankruptcy release** (§25.9, Phase C7) ends the bankrupt player's
+ *   turn entirely — once the cascade finishes, the next active seat begins
+ *   a genuinely new turn (`startTurn`: a fresh roll).
+ * - A **declined district** (§25.2, Phase C10) happens mid-turn, before
+ *   that player has reached their `'actions'` step at all — the SAME
+ *   player's own still-open turn must resume exactly where it left off
+ *   (their `'actions'` step, no new roll), not start over.
+ *
+ * This discriminator is a **PROVISIONAL implementation detail**, not a new
+ * gameplay rule: §25.2/§25.8 require both resume behaviors described above,
+ * but the design says nothing about how an engine should represent "resume
+ * here" internally — this is the minimal shape needed to keep the two
+ * already-required behaviors distinct.
+ */
+export type AuctionReturn =
+  | { readonly kind: 'startTurn'; readonly player: PlayerId }
+  | { readonly kind: 'resumeActions'; readonly player: PlayerId; readonly developmentsThisTurn: number };
+
 export type TurnStep =
   /** Dice already rolled at turn start; ADVANCE consumes them. */
   | { readonly kind: 'roll'; readonly dice: readonly [number, number] }
@@ -120,8 +143,9 @@ export type TurnStep =
  * emergency credit once, else bankruptcy). This is the true last resort:
  * once reached, the payer has no other legal command.
  *
- * `'auction'` (§25.8, §11, Phase C7): a district released by bankruptcy is
- * up for immediate sealed-bid auction — reusing packages/engine's existing
+ * `'auction'` (§25.8, §11, Phase C7/C10): a district — released by
+ * bankruptcy, or declined by the player who landed on it (§25.2) — is up
+ * for immediate sealed-bid auction — reusing packages/engine's existing
  * auction mechanic (hidden simultaneous bids, revealed together at
  * resolution) rather than inventing a new format, restricted to `active`
  * players. Resolves automatically once every eligible player has either
@@ -173,8 +197,8 @@ export type Phase =
       readonly passed: readonly PlayerId[];
       /** Further districts still awaiting their own auction after this one resolves (a single bankruptcy can release several at once). */
       readonly queue: readonly TileIndex[];
-      /** Which active player's turn resumes once every queued auction has resolved. */
-      readonly returnTo: PlayerId;
+      /** How and for whom play resumes once every queued auction has resolved. See `AuctionReturn`. */
+      readonly returnTo: AuctionReturn;
     }
   | {
       readonly kind: 'ended';

@@ -6,7 +6,7 @@
  */
 
 import { applyCommand, createInitialState } from '../src/engine.ts';
-import type { Command, DevelopmentLevel, GameEvent, GameState, PlayerId, PlayerState, TileIndex, TradeOffer, TurnStep } from '../src/index.ts';
+import type { AuctionReturn, Command, DevelopmentLevel, GameEvent, GameState, PlayerId, PlayerState, TileIndex, TradeOffer, TurnStep } from '../src/index.ts';
 
 export const P = ['a', 'b', 'c', 'd'] as const;
 
@@ -110,11 +110,15 @@ export function pledge(state: GameState, tileIndex: TileIndex, pledged = true): 
 /**
  * PROPOSED/TEMPORARY foundational state (Phase C7) — directly opens an
  * auction phase for an unowned district, independent of how it was reached
- * (normally bankruptcy's release, see engine.ts). `returnTo` defaults to
- * the first eligible player, matching how a real auction's `returnTo` is
- * always some still-active player. Does not touch `ownership`/`development`
- * — callers are responsible for leaving the target tile unowned, exactly as
- * bankruptcy's release already guarantees.
+ * (normally bankruptcy's release or a decline, see engine.ts). `returnTo`
+ * defaults to the first eligible player and the `'startTurn'` resume mode
+ * (a bankruptcy-style cascade — a fresh turn begins once it resolves),
+ * matching every existing caller's intent; pass `resumeTo` for a
+ * decline-style scenario (the SAME player's turn resuming at `'actions'`
+ * instead — Phase C10, see `AuctionReturn` in types.ts). Does not touch
+ * `ownership`/`development` — callers are responsible for leaving the
+ * target tile unowned, exactly as a real release/decline already
+ * guarantees.
  */
 export function inAuction(
   state: GameState,
@@ -123,8 +127,12 @@ export function inAuction(
   minimumBid: number,
   queue: readonly TileIndex[] = [],
   returnTo?: PlayerId,
+  resumeTo?: { player: PlayerId; developmentsThisTurn: number },
 ): GameState {
-  return { ...state, phase: { kind: 'auction', tileIndex, eligible, minimumBid, bids: {}, passed: [], queue, returnTo: returnTo ?? eligible[0]! } };
+  const resume: AuctionReturn = resumeTo
+    ? { kind: 'resumeActions', player: resumeTo.player, developmentsThisTurn: resumeTo.developmentsThisTurn }
+    : { kind: 'startTurn', player: returnTo ?? eligible[0]! };
+  return { ...state, phase: { kind: 'auction', tileIndex, eligible, minimumBid, bids: {}, passed: [], queue, returnTo: resume } };
 }
 
 /** PROPOSED/TEMPORARY foundational state (Phase C8) — directly places a pending trade, independent of how it was reached (normally PROPOSE_TRADE, see engine.ts). Does not touch ownership/cash — callers are responsible for a consistent underlying state. `id` defaults to an arbitrary fixed value; override it to test stale-`tradeId` scenarios. */
