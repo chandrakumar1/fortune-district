@@ -25,3 +25,5 @@ export {
 } from './internal.ts';
 export { createInitialState, applyCommand, legalCommands, whoseDecision, hashState } from './engine.ts';
 export { validateTradeOffer } from './trade.ts';
+export { netWorthFor } from './wealth.ts';
+export type { NetWorthBreakdown } from './wealth.ts';
