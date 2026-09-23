@@ -8,8 +8,10 @@
  * as the new state. Inputs are never mutated.
  */
 
-import { districtsOf } from './board.ts';
+import { BOARD, districtsOf } from './board.ts';
 import {
+  AUCTION_MIN_BID_MULTIPLIER,
+  BOARD_TILE_COUNT,
   DEVELOPMENT_COST,
   DEVELOPMENT_INCOME_MULTIPLIER,
   DEVELOPMENT_LIQUIDATION_REFUND_RATIO,
@@ -229,4 +231,31 @@ export function pledgeRecoveryCostFor(price: Credits): Credits {
  */
 export function emergencyCreditDebtFor(amountDrawn: Credits): Credits {
   return fraction(amountDrawn, EMERGENCY_CREDIT_COST_MULTIPLIER.numerator, EMERGENCY_CREDIT_COST_MULTIPLIER.denominator);
+}
+
+// ---------------------------------------------------------------------------
+// Auctions (§25.8, §11, Phase C7)
+// ---------------------------------------------------------------------------
+
+/**
+ * ₡ minimum legal auction bid: half the district's FIXED tier price (§25.8)
+ * — reused unchanged from packages/engine's existing auction mechanism, not
+ * a new v0.2 number (§25.2: bidding rules "remain deferred where not
+ * already defined by the existing auction phase"). Uses
+ * AUCTION_MIN_BID_MULTIPLIER — the one place that constant is read.
+ */
+export function minimumBidFor(price: Credits): Credits {
+  return fraction(price, AUCTION_MIN_BID_MULTIPLIER.numerator, AUCTION_MIN_BID_MULTIPLIER.denominator);
+}
+
+const DISTRICT_HUB_INDEX = BOARD.findIndex((t) => t.kind === 'special' && t.name === 'District Hub');
+
+/**
+ * Forward distance from `position` to the District Hub on the one-way
+ * 24-tile loop (0 when standing on it) — the existing auction tie-break's
+ * geometry (packages/engine/src/auction.ts's `forwardDistanceToHub`),
+ * reused unchanged for v0.2's board.
+ */
+export function forwardDistanceToHub(position: TileIndex): number {
+  return (DISTRICT_HUB_INDEX - position + BOARD_TILE_COUNT) % BOARD_TILE_COUNT;
 }

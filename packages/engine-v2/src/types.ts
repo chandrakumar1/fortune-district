@@ -120,6 +120,15 @@ export type TurnStep =
  * emergency credit once, else bankruptcy). This is the true last resort:
  * once reached, the payer has no other legal command.
  *
+ * `'auction'` (§25.8, §11, Phase C7): a district released by bankruptcy is
+ * up for immediate sealed-bid auction — reusing packages/engine's existing
+ * auction mechanic (hidden simultaneous bids, revealed together at
+ * resolution) rather than inventing a new format, restricted to `active`
+ * players. Resolves automatically once every eligible player has either
+ * bid or passed (no host-issued close command and no real-time timer, since
+ * this engine has neither wall-clock time nor a distinguished "host" actor
+ * mid-match) — see `auction.ts`.
+ *
  * `'ended'` (§2, §3, §25.9, Phase C6): exactly one financially active
  * player remains. The match is over — no further command is legal (every
  * other phase's handlers reject anything issued once `kind` is `'ended'`).
@@ -145,6 +154,27 @@ export type Phase =
        * pre-existing `PlayerState.debt` carried over from an earlier one.
        */
       readonly emergencyCreditUsed: boolean;
+    }
+  | {
+      readonly kind: 'auction';
+      /** §25.8/§25.9, Phase C7. The district currently up for sealed bid — always unowned for the lifetime of this phase. */
+      readonly tileIndex: TileIndex;
+      /**
+       * Active players eligible to bid, fixed for the lifetime of this
+       * auction (§25.8: "everyone is eligible", restricted to `active`
+       * players for v0.2's bankruptcy/elimination model — §4, §25.9).
+       */
+      readonly eligible: readonly PlayerId[];
+      /** ₡ minimum legal bid — half the district's fixed tier price (§25.8, `AUCTION_MIN_BID_MULTIPLIER`). */
+      readonly minimumBid: Credits;
+      /** Sealed bids received so far, keyed by bidder. Revealed together in `AUCTION_RESOLVED`. */
+      readonly bids: Readonly<Record<PlayerId, Credits>>;
+      /** Eligible players who have explicitly declined to bid this auction. */
+      readonly passed: readonly PlayerId[];
+      /** Further districts still awaiting their own auction after this one resolves (a single bankruptcy can release several at once). */
+      readonly queue: readonly TileIndex[];
+      /** Which active player's turn resumes once every queued auction has resolved. */
+      readonly returnTo: PlayerId;
     }
   | {
       readonly kind: 'ended';
@@ -256,7 +286,23 @@ export type Command =
    * closes the obligation (the remainder goes unpaid — there is nothing
    * left to collect it from).
    */
-  | (BaseCommand & { readonly type: 'DECLARE_BANKRUPTCY' });
+  | (BaseCommand & { readonly type: 'DECLARE_BANKRUPTCY' })
+  /**
+   * §25.8, Phase C7. Only legal while `phase.kind === 'auction'`, for an
+   * eligible (active) player who hasn't yet bid or passed this auction, for
+   * the currently-open `tileIndex`. `amount` must be an integer, at least
+   * `phase.minimumBid`, and no more than the bidder's own cash (§25.8:
+   * "a bid can never exceed the bidder's current cash").
+   */
+  | (BaseCommand & { readonly type: 'SUBMIT_BID'; readonly tileIndex: TileIndex; readonly amount: Credits })
+  /**
+   * §25.8, Phase C7. Only legal while `phase.kind === 'auction'`, for an
+   * eligible (active) player who hasn't yet bid or passed this auction, for
+   * the currently-open `tileIndex`. Declines to bid — the structural
+   * substitute for v0.1's real-time bid-window timeout, which this
+   * headless, wall-clock-free engine doesn't have.
+   */
+  | (BaseCommand & { readonly type: 'PASS_BID'; readonly tileIndex: TileIndex });
 
 export type CommandType = Command['type'];
 
@@ -380,7 +426,36 @@ export type GameEvent =
       readonly debtDischarged: Credits;
     })
   /** §2, §3, §25.9, Phase C6. Exactly one financially active player remains — the match is over. */
-  | (BaseEvent & { readonly type: 'MATCH_ENDED'; readonly winner: PlayerId });
+  | (BaseEvent & { readonly type: 'MATCH_ENDED'; readonly winner: PlayerId })
+  /** §25.8, Phase C7. A sealed-bid auction has opened for `tileIndex` — reused unchanged from packages/engine's existing auction mechanic. */
+  | (BaseEvent & { readonly type: 'AUCTION_OPENED'; readonly tileIndex: TileIndex; readonly eligible: readonly PlayerId[]; readonly minimumBid: Credits })
+  /**
+   * §25.8, Phase C7. A sealed bid was received — no `amount` here, matching
+   * packages/engine's existing convention of keeping bid amounts out of the
+   * public event stream (revealed together only in `AUCTION_RESOLVED`).
+   * Note: this engine has no player-view/redaction layer of its own yet
+   * (unlike packages/engine's `PlayerView`) — the true amount is still
+   * visible in `GameState.phase.bids` to anyone holding the full state.
+   */
+  | (BaseEvent & { readonly type: 'BID_SUBMITTED'; readonly bidder: PlayerId; readonly tileIndex: TileIndex })
+  /** §25.8, Phase C7. An eligible player explicitly declined to bid. */
+  | (BaseEvent & { readonly type: 'BID_PASSED'; readonly bidder: PlayerId; readonly tileIndex: TileIndex })
+  /**
+   * §25.8, Phase C7. `winner`/`winningBid` are `null` when no bids were
+   * received — the district simply stays unowned (§25.8: "no bids →
+   * unowned"). `revealedBids` is the full sealed-bid set, now public.
+   * `tieBroken` is `true` when two or more equal top bids were resolved via
+   * the existing tie-break (furthest forward distance to the District Hub,
+   * then lowest seat) — reused unchanged from packages/engine's auction.ts.
+   */
+  | (BaseEvent & {
+      readonly type: 'AUCTION_RESOLVED';
+      readonly tileIndex: TileIndex;
+      readonly winner: PlayerId | null;
+      readonly winningBid: Credits | null;
+      readonly revealedBids: Readonly<Record<PlayerId, Credits>>;
+      readonly tieBroken: boolean;
+    });
 
 export type GameEventType = GameEvent['type'];
 
@@ -400,6 +475,8 @@ export type RuleViolationCode =
   | 'RECOVERY_NOT_ALLOWED'
   | 'EMERGENCY_CREDIT_NOT_ALLOWED'
   | 'BANKRUPTCY_NOT_ALLOWED'
+  | 'NOT_ELIGIBLE_TO_BID'
+  | 'INVALID_BID'
   | 'INVALID_PLAYER_COUNT'
   | 'MATCH_ALREADY_STARTED';
 

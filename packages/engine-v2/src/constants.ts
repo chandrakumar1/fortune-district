@@ -92,3 +92,13 @@ export const EMERGENCY_CREDIT_OWED = 550;
 
 /** PROPOSED/TEMPORARY — the ~10% liquidity cost of emergency credit, as an exact fraction (matches EMERGENCY_CREDIT_OWED / EMERGENCY_CREDIT_MAX_DRAWN = 550/500 = 11/10). Kept as its own constant, not reused from PLEDGE_RECOVERY_MULTIPLIER, even though the two currently share the same ~10% figure — they are independently tunable design numbers that happen to match, not one number wearing two names. */
 export const EMERGENCY_CREDIT_COST_MULTIPLIER: Fraction = { numerator: 11, denominator: 10 };
+
+// ---------------------------------------------------------------------------
+// Auctions (§25.8, §11 — Phase C7). §25.2's "exact bidding rules... remain
+// deferred WHERE NOT ALREADY DEFINED BY THE EXISTING auction phase" keeps
+// packages/engine's existing sealed-bid numbers in force here, unchanged —
+// this is a reused value, not a new v0.2 proposal.
+// ---------------------------------------------------------------------------
+
+/** PROPOSED/TEMPORARY — minimum legal auction bid, as a fraction of the district's fixed tier price (§25.8). Matches packages/engine/src/constants.ts's AUCTION_MIN_BID_NUMERATOR/DENOMINATOR (1/2) exactly — reused, not re-decided. */
+export const AUCTION_MIN_BID_MULTIPLIER: Fraction = { numerator: 1, denominator: 2 };

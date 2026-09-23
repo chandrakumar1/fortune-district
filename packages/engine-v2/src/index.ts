@@ -11,5 +11,16 @@ export type * from './types.ts';
 export { BOARD, NETWORK_IDS, districtsOf } from './board.ts';
 export { createRng, nextInt, rollTwoDice, shuffle } from './rng.ts';
 export { fraction } from './money.ts';
-export { incomeFor, ownsFullNetwork, developmentCostFor, canDevelop, liquidationRefundFor, pledgeValueFor, pledgeRecoveryCostFor, emergencyCreditDebtFor } from './internal.ts';
+export {
+  incomeFor,
+  ownsFullNetwork,
+  developmentCostFor,
+  canDevelop,
+  liquidationRefundFor,
+  pledgeValueFor,
+  pledgeRecoveryCostFor,
+  emergencyCreditDebtFor,
+  minimumBidFor,
+  forwardDistanceToHub,
+} from './internal.ts';
 export { createInitialState, applyCommand, legalCommands, whoseDecision, hashState } from './engine.ts';

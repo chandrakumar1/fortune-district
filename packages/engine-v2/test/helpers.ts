@@ -107,6 +107,26 @@ export function pledge(state: GameState, tileIndex: TileIndex, pledged = true): 
   return { ...state, pledged: { ...state.pledged, [tileIndex]: pledged } };
 }
 
+/**
+ * PROPOSED/TEMPORARY foundational state (Phase C7) — directly opens an
+ * auction phase for an unowned district, independent of how it was reached
+ * (normally bankruptcy's release, see engine.ts). `returnTo` defaults to
+ * the first eligible player, matching how a real auction's `returnTo` is
+ * always some still-active player. Does not touch `ownership`/`development`
+ * — callers are responsible for leaving the target tile unowned, exactly as
+ * bankruptcy's release already guarantees.
+ */
+export function inAuction(
+  state: GameState,
+  tileIndex: TileIndex,
+  eligible: readonly PlayerId[],
+  minimumBid: number,
+  queue: readonly TileIndex[] = [],
+  returnTo?: PlayerId,
+): GameState {
+  return { ...state, phase: { kind: 'auction', tileIndex, eligible, minimumBid, bids: {}, passed: [], queue, returnTo: returnTo ?? eligible[0]! } };
+}
+
 export function eventsOf<T extends GameEvent['type']>(events: readonly GameEvent[], type: T): Extract<GameEvent, { type: T }>[] {
   return events.filter((e): e is Extract<GameEvent, { type: T }> => e.type === type);
 }

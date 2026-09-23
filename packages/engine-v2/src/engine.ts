@@ -7,6 +7,7 @@
  * — see README.md for exactly what is and is not implemented.
  */
 
+import { auctionFullyResolved, closeAuction, openAuction, passBid, submitBid } from './auction.ts';
 import { BOARD } from './board.ts';
 import { DEVELOPMENTS_PER_TURN, EMERGENCY_CREDIT_MAX_DRAWN, MAX_PLAYERS, MIN_PLAYERS, STARTING_CASH } from './constants.ts';
 import type { DevelopmentLevel } from './constants.ts';
@@ -92,6 +93,9 @@ export function applyCommand(state: GameState, command: Command): ApplyResult {
       return emergencyCreditCommand(state, command);
     case 'DECLARE_BANKRUPTCY':
       return bankruptcyCommand(state, command);
+    case 'SUBMIT_BID':
+    case 'PASS_BID':
+      return auctionCommand(state, command);
     default:
       return fail('UNKNOWN_COMMAND', `Unknown command ${(command as { type: string }).type}.`, command);
   }
@@ -425,25 +429,78 @@ function bankruptcyCommand(state: GameState, command: Extract<Command, { type: '
   payerMut.active = false;
   payerMut.debt = 0;
 
+  const released: TileIndex[] = [];
   for (const tile of d.board) {
     if (tile.kind !== 'district' || d.ownership[tile.index] !== payer) continue;
     delete d.ownership[tile.index];
     delete d.development[tile.index];
     delete d.developmentSpend[tile.index];
     d.pledged[tile.index] = false;
+    released.push(tile.index);
   }
 
   emit(d, { type: 'PLAYER_BANKRUPT', player: payer, owedTo, tileIndex: originTileIndex, amountRemaining, debtDischarged });
 
   const stillActive = d.players.filter((p) => p.active);
   if (stillActive.length <= 1) {
+    // The match is over — released districts stay unowned; there is no one
+    // left for an auction to matter to. No new win condition: this is the
+    // same "one active player remains" ending C6 already implements.
     const winner = stillActive[0] ?? payerMut; // the length<=1 branch: fall back defensively, structurally unreachable
     emit(d, { type: 'MATCH_ENDED', winner: winner.id });
     d.phase = { kind: 'ended', winner: winner.id };
+  } else if (released.length > 0) {
+    // §25.9: released districts "re-enter play through the same auction
+    // mechanism as a decline" — §25.8 has a decline trigger an IMMEDIATE
+    // auction, so bankruptcy's release does the same here (Phase C7),
+    // rather than leaving them in unowned limbo. Auctioned in board-index
+    // order (the same order `released` was collected in) — a stable,
+    // deterministic choice, not an economic rule.
+    const [first, ...rest] = released;
+    const returnTo = nextActiveSeat(d.players, payerMut.seat);
+    openAuction(d, first!, rest, returnTo.id);
   } else {
     const next = nextActiveSeat(d.players, payerMut.seat);
     startTurn(d, next.id);
   }
+  return ok(d);
+}
+
+/**
+ * §25.8, Phase C7. `SUBMIT_BID`/`PASS_BID`, only legal while `phase.kind
+ * === 'auction'`, for an eligible (active) player who hasn't yet responded
+ * to the currently-open `tileIndex`. Resolves automatically (via
+ * `closeAuction`) the instant every eligible player has responded — no
+ * host-issued close, no timer (see auction.ts).
+ */
+function auctionCommand(state: GameState, command: Extract<Command, { type: 'SUBMIT_BID' } | { type: 'PASS_BID' }>): ApplyResult {
+  if (state.phase.kind !== 'auction') return fail('WRONG_PHASE', 'No auction is open.', command);
+  const phase = state.phase;
+  if (command.tileIndex !== phase.tileIndex) return fail('DISTRICT_NOT_AVAILABLE', 'No auction is open for that district.', command);
+  const bidder = command.by;
+  if (bidder === 'host' || !phase.eligible.includes(bidder)) {
+    return fail('NOT_ELIGIBLE_TO_BID', 'Not eligible to bid in this auction.', command);
+  }
+  if (phase.bids[bidder] !== undefined || phase.passed.includes(bidder)) {
+    return fail('INVALID_BID', 'Already responded to this auction.', command);
+  }
+
+  if (command.type === 'SUBMIT_BID') {
+    const player = state.players.find((p) => p.id === bidder)!;
+    if (!Number.isInteger(command.amount) || command.amount < phase.minimumBid) {
+      return fail('INVALID_BID', `Minimum bid is ₡${phase.minimumBid}.`, command);
+    }
+    if (command.amount > player.cash) return fail('INVALID_BID', `Bid exceeds cash (₡${player.cash}).`, command);
+  }
+
+  const d = toDraft(state);
+  if (command.type === 'PASS_BID') {
+    passBid(d, bidder);
+  } else {
+    submitBid(d, bidder, command.amount);
+  }
+
+  if (auctionFullyResolved(d)) closeAuction(d);
   return ok(d);
 }
 
@@ -515,6 +572,16 @@ export function legalCommands(state: GameState, actor: Actor): readonly Command[
       }
     }
 
+    case 'auction': {
+      const { tileIndex, eligible, minimumBid, bids, passed } = state.phase;
+      if (!eligible.includes(actor)) return []; // 'host', inactive, or otherwise ineligible
+      if (bids[actor] !== undefined || passed.includes(actor)) return []; // already responded
+      return [
+        { type: 'SUBMIT_BID', by: actor, tileIndex, amount: minimumBid },
+        { type: 'PASS_BID', by: actor, tileIndex },
+      ];
+    }
+
     case 'ended':
       return [];
   }
@@ -528,6 +595,12 @@ export function whoseDecision(state: GameState): Actor | null {
       return state.phase.payer;
     case 'turn':
       return state.phase.activePlayer;
+    // 'auction': multiple eligible players may simultaneously have a
+    // pending decision (sealed-bid, simultaneous) — there is no single
+    // decision owner to report, matching 'ended'. Use legalCommands(state,
+    // actor) per-player to find out whether a specific player still owes a
+    // response.
+    case 'auction':
     case 'ended':
       return null;
   }
