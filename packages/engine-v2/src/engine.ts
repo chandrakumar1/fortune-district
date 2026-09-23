@@ -25,7 +25,7 @@ import {
 } from './internal.ts';
 import type { Draft, MutablePlayer } from './internal.ts';
 import { createRng, shuffle } from './rng.ts';
-import { endTurn, moveAndResolve, startTurn } from './turn.ts';
+import { endTurn, moveAndResolve, nextActiveSeat, startTurn } from './turn.ts';
 import type { Actor, ApplyResult, Command, Credits, GameState, MatchConfig, PlayerId, RuleViolationCode, TileIndex } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -90,6 +90,8 @@ export function applyCommand(state: GameState, command: Command): ApplyResult {
       return pledgeCommand(state, command);
     case 'DRAW_EMERGENCY_CREDIT':
       return emergencyCreditCommand(state, command);
+    case 'DECLARE_BANKRUPTCY':
+      return bankruptcyCommand(state, command);
     default:
       return fail('UNKNOWN_COMMAND', `Unknown command ${(command as { type: string }).type}.`, command);
   }
@@ -389,6 +391,62 @@ function emergencyCreditCommand(state: GameState, command: Extract<Command, { ty
   return ok(d);
 }
 
+/**
+ * §25.6 step 5, §25.9, Phase C6. The true last resort: only legal once
+ * LIQUIDATE_DEVELOPMENT, PLEDGE_DISTRICT, and this crisis's one
+ * DRAW_EMERGENCY_CREDIT are all exhausted. Releases every district the
+ * payer owns (outright or pledged) back to unowned — Level 0, no spend, not
+ * pledged, matching the pristine pre-purchase representation exactly, since
+ * §25.9 has them "re-enter play through the same auction mechanism as a
+ * decline" (not implemented here — no auction system exists yet, see
+ * README.md; the district simply becomes unowned, exactly like a decline
+ * already leaves one). Discharges debt to `payer` alone (never transferred).
+ * Marks the payer permanently inactive and closes the obligation — the
+ * remainder goes unpaid, there is nothing left to collect it from. If this
+ * leaves exactly one financially active player, the match ends (§2, §3);
+ * otherwise the turn advances to the next active player immediately —
+ * bankruptcy resolves atomically, never spread across turns (§25.9).
+ */
+function bankruptcyCommand(state: GameState, command: Extract<Command, { type: 'DECLARE_BANKRUPTCY' }>): ApplyResult {
+  if (state.phase.kind !== 'obligation') return fail('WRONG_PHASE', 'No obligation is pending.', command);
+  const { payer, owedTo, tileIndex: originTileIndex, amountRemaining, emergencyCreditUsed } = state.phase;
+  if (command.by !== payer) return fail('NOT_YOUR_TURN', `Only ${payer} may resolve this obligation.`, command);
+  if (!emergencyCreditUsed) {
+    return fail('BANKRUPTCY_NOT_ALLOWED', 'Draw emergency credit before declaring bankruptcy.', command);
+  }
+  const { liquidations, pledges } = rescueDistrictOptions(state, payer);
+  if (liquidations.length > 0 || pledges.length > 0) {
+    return fail('BANKRUPTCY_NOT_ALLOWED', 'Liquidate development or pledge a district before declaring bankruptcy.', command);
+  }
+
+  const d = toDraft(state);
+  const payerMut = playerOf(d, payer);
+  const debtDischarged = payerMut.debt;
+  payerMut.active = false;
+  payerMut.debt = 0;
+
+  for (const tile of d.board) {
+    if (tile.kind !== 'district' || d.ownership[tile.index] !== payer) continue;
+    delete d.ownership[tile.index];
+    delete d.development[tile.index];
+    delete d.developmentSpend[tile.index];
+    d.pledged[tile.index] = false;
+  }
+
+  emit(d, { type: 'PLAYER_BANKRUPT', player: payer, owedTo, tileIndex: originTileIndex, amountRemaining, debtDischarged });
+
+  const stillActive = d.players.filter((p) => p.active);
+  if (stillActive.length <= 1) {
+    const winner = stillActive[0] ?? payerMut; // the length<=1 branch: fall back defensively, structurally unreachable
+    emit(d, { type: 'MATCH_ENDED', winner: winner.id });
+    d.phase = { kind: 'ended', winner: winner.id };
+  } else {
+    const next = nextActiveSeat(d.players, payerMut.seat);
+    startTurn(d, next.id);
+  }
+  return ok(d);
+}
+
 // ---------------------------------------------------------------------------
 // legalCommands / whoseDecision
 // ---------------------------------------------------------------------------
@@ -405,14 +463,14 @@ export function legalCommands(state: GameState, actor: Actor): readonly Command[
       // atomically before the turn can proceed (§25.6). Strict priority
       // order (§25.6: cash → liquidate → pledge → credit → bankruptcy):
       // liquidation while any remains, else pledge while any remains, else
-      // emergency credit once (if not already used this crisis), else []
-      // — the deterministic, rescue-required boundary of this slice until
-      // bankruptcy exists (see README.md).
+      // emergency credit once (if not already used this crisis), else
+      // bankruptcy — the true last resort, once every earlier step is
+      // genuinely exhausted (§25.9).
       const { liquidations, pledges } = rescueDistrictOptions(state, payer);
       if (liquidations.length > 0) return liquidations;
       if (pledges.length > 0) return pledges;
       if (!emergencyCreditUsed) return [{ type: 'DRAW_EMERGENCY_CREDIT', by: payer }];
-      return [];
+      return [{ type: 'DECLARE_BANKRUPTCY', by: payer }];
     }
 
     case 'turn': {
@@ -456,6 +514,9 @@ export function legalCommands(state: GameState, actor: Actor): readonly Command[
         }
       }
     }
+
+    case 'ended':
+      return [];
   }
 }
 
@@ -467,6 +528,8 @@ export function whoseDecision(state: GameState): Actor | null {
       return state.phase.payer;
     case 'turn':
       return state.phase.activePlayer;
+    case 'ended':
+      return null;
   }
 }
 

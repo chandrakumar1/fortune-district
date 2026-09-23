@@ -75,9 +75,11 @@ export interface PlayerState {
   /**
    * Whether the player is still part of active economic play
    * (docs/GAME_DESIGN_V0.2.md §4, §25.9) — positive framing, not a
-   * "bankrupt" flag. PROPOSED/TEMPORARY foundational state (Phase C1):
-   * always `true` in this slice — nothing can set it `false` yet, since
-   * bankruptcy itself is a later Phase C slice.
+   * "bankrupt" flag. Starts `true`; `DECLARE_BANKRUPTCY` (Phase C6) sets it
+   * `false`, permanently, for the rest of the match — the player becomes an
+   * observer (§25.9): their seat/identity is preserved, they are simply
+   * skipped by turn progression and can never become the active player
+   * again.
    */
   readonly active: boolean;
   /**
@@ -85,8 +87,8 @@ export interface PlayerState {
    * only debt-like ledger in v0.2. Increased by `DRAW_EMERGENCY_CREDIT`
    * (Phase C5, §25.6 step 4). There is no repayment mechanism in this
    * slice — see README.md — so once non-zero, `debt` only ever grows until
-   * a future bankruptcy slice decides what happens to it (§25.9: discharged
-   * on bankruptcy, never transferred).
+   * `DECLARE_BANKRUPTCY` (Phase C6) discharges it to `0` (§25.9: discharged,
+   * never transferred to another player).
    */
   readonly debt: Credits;
 }
@@ -108,22 +110,19 @@ export type TurnStep =
   | { readonly kind: 'actions'; readonly developmentsThisTurn: number };
 
 /**
- * No `'ended'` variant in this slice: nothing here can end a match. v0.2's
- * actual end condition (one financially active player remains) depends on
- * bankruptcy, which is not implemented yet — see README.md.
- *
  * `'obligation'` (§25.6): entered when a landing payment exceeds the payer's
  * cash. The turn does not proceed to the action window until the shortfall
  * is covered by the rescue sequence — `LIQUIDATE_DEVELOPMENT` (Phase C2,
- * step 2), `PLEDGE_DISTRICT` (Phase C3, step 3), and `DRAW_EMERGENCY_CREDIT`
- * (Phase C5, step 4), offered in that strict priority order (see
- * `legalCommands` in engine.ts — liquidation while any remains, else pledge
- * while any remains, else emergency credit once, else nothing). Bankruptcy
- * (§25.6 step 5) does not exist yet, so once liquidation, pledging, and this
- * crisis's emergency-credit draw are all exhausted and something is still
- * owed, the match deterministically stays in this phase with no legal
- * command available — a known, documented boundary of this slice, not a bug
- * (see README.md).
+ * step 2), `PLEDGE_DISTRICT` (Phase C3, step 3), `DRAW_EMERGENCY_CREDIT`
+ * (Phase C5, step 4), and `DECLARE_BANKRUPTCY` (Phase C6, step 5), offered
+ * in that strict priority order (see `legalCommands` in engine.ts —
+ * liquidation while any remains, else pledge while any remains, else
+ * emergency credit once, else bankruptcy). This is the true last resort:
+ * once reached, the payer has no other legal command.
+ *
+ * `'ended'` (§2, §3, §25.9, Phase C6): exactly one financially active
+ * player remains. The match is over — no further command is legal (every
+ * other phase's handlers reject anything issued once `kind` is `'ended'`).
  */
 export type Phase =
   | { readonly kind: 'lobby' }
@@ -146,6 +145,11 @@ export type Phase =
        * pre-existing `PlayerState.debt` carried over from an earlier one.
        */
       readonly emergencyCreditUsed: boolean;
+    }
+  | {
+      readonly kind: 'ended';
+      /** The last remaining financially active player (§25.9, §3's table: "Winner: Last financially active player remaining"). */
+      readonly winner: PlayerId;
     };
 
 // ---------------------------------------------------------------------------
@@ -241,7 +245,18 @@ export type Command =
    * amount: the engine draws exactly `min(EMERGENCY_CREDIT_MAX_DRAWN,
    * amountRemaining)` and adds 110% of that as debt.
    */
-  | (BaseCommand & { readonly type: 'DRAW_EMERGENCY_CREDIT' });
+  | (BaseCommand & { readonly type: 'DRAW_EMERGENCY_CREDIT' })
+  /**
+   * §25.6 step 5, §25.9, Phase C6. Only legal while `phase.kind ===
+   * 'obligation'`, and only once the payer has no legal
+   * `LIQUIDATE_DEVELOPMENT` or `PLEDGE_DISTRICT` option AND has already
+   * drawn this crisis's one `DRAW_EMERGENCY_CREDIT` — the true last resort.
+   * Releases every district the payer owns (outright or pledged) back to
+   * unowned, discharges their debt, marks them permanently inactive, and
+   * closes the obligation (the remainder goes unpaid — there is nothing
+   * left to collect it from).
+   */
+  | (BaseCommand & { readonly type: 'DECLARE_BANKRUPTCY' });
 
 export type CommandType = Command['type'];
 
@@ -346,7 +361,26 @@ export type GameEvent =
       readonly amountDrawn: Credits;
       readonly debtIncurred: Credits;
       readonly appliedToObligation: Credits;
-    });
+    })
+  /**
+   * §25.6 step 5, §25.9, Phase C6. The rescue sequence (cash, liquidation,
+   * pledging, emergency credit) is fully exhausted; `amountRemaining` is
+   * however much of the obligation opened at `tileIndex` (owed to `owedTo`)
+   * goes permanently unpaid — there is nothing left to collect it from.
+   * `debtDischarged` is however much pre-existing `PlayerState.debt` (this
+   * crisis's draw, plus anything carried over from an earlier one) was
+   * wiped to `0`, not transferred to `owedTo` or anyone else.
+   */
+  | (BaseEvent & {
+      readonly type: 'PLAYER_BANKRUPT';
+      readonly player: PlayerId;
+      readonly owedTo: PlayerId;
+      readonly tileIndex: TileIndex;
+      readonly amountRemaining: Credits;
+      readonly debtDischarged: Credits;
+    })
+  /** §2, §3, §25.9, Phase C6. Exactly one financially active player remains — the match is over. */
+  | (BaseEvent & { readonly type: 'MATCH_ENDED'; readonly winner: PlayerId });
 
 export type GameEventType = GameEvent['type'];
 
@@ -365,6 +399,7 @@ export type RuleViolationCode =
   | 'PLEDGE_NOT_ALLOWED'
   | 'RECOVERY_NOT_ALLOWED'
   | 'EMERGENCY_CREDIT_NOT_ALLOWED'
+  | 'BANKRUPTCY_NOT_ALLOWED'
   | 'INVALID_PLAYER_COUNT'
   | 'MATCH_ALREADY_STARTED';
 

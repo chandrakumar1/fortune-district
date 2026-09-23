@@ -163,12 +163,12 @@ test('obligation: a propertyless payer — no liquidation, no pledge — still h
   assert.equal(whoseDecision(state), payer);
 });
 
-test('obligation: is a true dead end (no legal command) only once liquidation, pledging, AND this crisis\'s emergency credit are all exhausted — bankruptcy does not exist yet', () => {
+test('obligation: bankruptcy becomes the only legal command once liquidation, pledging, AND this crisis\'s emergency credit are all exhausted (Phase C6)', () => {
   const { s, payer, owedTo } = setup();
   // Owns nothing (no liquidation/pledge options) and has already drawn
   // emergency credit once for this same crisis.
   const state = inObligation(s, payer, owedTo, 9, 200, 0, true);
-  assert.deepEqual(legalCommands(state, payer), [], 'no legal command — the deterministic, rescue-required boundary of this slice');
+  assert.deepEqual(legalCommands(state, payer), [{ type: 'DECLARE_BANKRUPTCY', by: payer }]);
   assert.equal(whoseDecision(state), payer, 'the payer still "owns" the (currently unresolvable) decision');
 });
 

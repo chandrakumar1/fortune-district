@@ -101,7 +101,8 @@ test('emergency credit: at most one draw per crisis — a second attempt after a
   const r = apply(s, { type: 'DRAW_EMERGENCY_CREDIT', by: payer });
   const code = mustFail(applyCommand(r.state, { type: 'DRAW_EMERGENCY_CREDIT', by: payer }));
   assert.equal(code, 'EMERGENCY_CREDIT_NOT_ALLOWED');
-  assert.deepEqual(legalCommands(r.state, payer), [], 'no legal command left for this crisis — the new dead end');
+  // Phase C6: bankruptcy is the next (and now only) rescue step once credit is exhausted.
+  assert.deepEqual(legalCommands(r.state, payer), [{ type: 'DECLARE_BANKRUPTCY', by: payer }]);
 });
 
 test('emergency credit: pre-existing debt from an earlier crisis does not prevent a draw in a fresh crisis', () => {
@@ -211,13 +212,13 @@ test('emergency credit: touches no district — ownership, development, and pled
   assert.equal(r.state.ownership[3], undefined);
 });
 
-test('emergency credit: the true dead end — nothing left to liquidate or pledge, and this crisis has already drawn credit', () => {
+test('emergency credit: once exhausted (nothing left to liquidate or pledge, credit already drawn this crisis), bankruptcy is the only remaining step (Phase C6)', () => {
   let s = started();
   const payer = otherOf(s, s.players[0]!.id);
   const owedTo = otherOf(s, payer);
   s = inObligation(s, payer, owedTo, 9, 700); // propertyless, will need two rescue steps to notice this
   const r = apply(s, { type: 'DRAW_EMERGENCY_CREDIT', by: payer }); // draws the 500 cap, 200 remains, emergencyCreditUsed becomes true
-  assert.deepEqual(legalCommands(r.state, payer), [], 'no legal command anywhere — bankruptcy (not yet implemented) is the only remaining step');
+  assert.deepEqual(legalCommands(r.state, payer), [{ type: 'DECLARE_BANKRUPTCY', by: payer }]);
 });
 
 // ---------------------------------------------------------------------------

@@ -6,9 +6,28 @@
 
 import { BOARD_TILE_COUNT, DIE_SIDES } from './constants.ts';
 import { emit, incomeFor, playerOf } from './internal.ts';
-import type { Draft } from './internal.ts';
+import type { Draft, MutablePlayer } from './internal.ts';
 import { rollTwoDice } from './rng.ts';
 import type { PlayerId } from './types.ts';
+
+/**
+ * The next ACTIVE seat after `fromSeat`, wrapping around the table and
+ * skipping any bankrupt/inactive players (§4, §25.9, Phase C6) — shared by
+ * normal END_TURN cycling and the forced advance after a bankruptcy that
+ * doesn't end the match (engine.ts). Callers only reach this when at least
+ * one OTHER active player is guaranteed to exist (see endTurn below and the
+ * bankruptcy handler's own active-count check) — the throw is defensive,
+ * structurally unreachable in practice.
+ */
+export function nextActiveSeat(players: readonly MutablePlayer[], fromSeat: number): MutablePlayer {
+  const n = players.length;
+  for (let i = 1; i <= n; i++) {
+    const seat = (fromSeat + i) % n;
+    const candidate = players.find((p) => p.seat === seat);
+    if (candidate?.active) return candidate;
+  }
+  throw new Error('no active player remains');
+}
 
 export function startTurn(d: Draft, playerId: PlayerId): void {
   emit(d, { type: 'TURN_STARTED', player: playerId });
@@ -72,8 +91,6 @@ function resolveLanding(d: Draft, id: PlayerId, index: number): void {
 export function endTurn(d: Draft, id: PlayerId): void {
   emit(d, { type: 'TURN_ENDED', player: id });
   const current = playerOf(d, id);
-  const nextSeat = (current.seat + 1) % d.players.length;
-  const next = d.players.find((p) => p.seat === nextSeat);
-  if (!next) throw new Error(`no player at seat ${nextSeat}`);
+  const next = nextActiveSeat(d.players, current.seat);
   startTurn(d, next.id);
 }
