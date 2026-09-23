@@ -40,7 +40,6 @@ Explicitly out of scope for this slice — not bugs, not oversights:
 - **Special tile effects.** District Hub, Exchange, Event, Market, Junction and Pulse exist and are positioned correctly, but landing on one does nothing — no bonus, no cost, no side effect of any kind. Their effects are not yet designed (OQ-30), so nothing is invented here. v0.1's Hub/Pulse-Relay/Audit/Exchange/Windfall behavior does **not** carry over, even where a name is shared or echoed.
 - **Economic events** (§13/§27) — `EventModifier` is a fixed 1 in this slice's income formula.
 - **Market Pressure** (§27) — no elapsed-time or activity tracking exists.
-- **Net Worth / wealth computation** (§25.10). Not requested for this slice. `Debt` is now tracked and discharged correctly, but nothing computes the actual `Cash + Current Asset Value + Development Value − Debt` formula yet.
 - **Old v0.1 mechanics were not ported**, on purpose: Leverage tokens, the fixed 12-round ending, City Pulse's fixed schedule, the 25% payment cap, ordinary debt + interest, v0.1's 2-level upgrade system, and v0.1's category/set-bonus model. None of these are part of v0.2's direction.
 
 ## Architecture

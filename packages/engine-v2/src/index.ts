@@ -27,3 +27,4 @@ export { createInitialState, applyCommand, legalCommands, whoseDecision, hashSta
 export { validateTradeOffer } from './trade.ts';
 export { netWorthFor } from './wealth.ts';
 export type { NetWorthBreakdown } from './wealth.ts';
+export { projectForPlayer } from './view.ts';

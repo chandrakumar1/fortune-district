@@ -302,6 +302,41 @@ export interface GameState {
 }
 
 // ---------------------------------------------------------------------------
+// Player view (§25.8, Phase C11)
+// ---------------------------------------------------------------------------
+
+/**
+ * The `'auction'` phase, as seen by one specific viewer: identical to
+ * `Phase`'s `'auction'` variant except `bids` (every bidder's amount) is
+ * replaced by `myBid` (only the viewer's own amount, or `null` if they
+ * haven't bid — whether or not they're even eligible to). This is the only
+ * redaction `PlayerView` performs anywhere in v0.2: §25.8 is the one
+ * **LOCKED** requirement in the whole design calling for hidden information
+ * ("simultaneous hidden bids, revealed together at resolution") — see
+ * `view.ts`.
+ */
+export type ViewedAuctionPhase = Omit<Extract<Phase, { readonly kind: 'auction' }>, 'bids'> & { readonly myBid: Credits | null };
+
+/** `Phase`, as seen by one specific viewer — identical to `Phase` except during an auction, where `ViewedAuctionPhase` replaces the `'auction'` variant. */
+export type ViewedPhase = Exclude<Phase, { readonly kind: 'auction' }> | ViewedAuctionPhase;
+
+/**
+ * A read-only, per-viewer projection of `GameState` (§25.8, Phase C11) —
+ * see `projectForPlayer` in `view.ts`. This type, and the exact shape it
+ * redacts down to, is a **PROVISIONAL implementation-level projection, not
+ * a new gameplay rule**: §25.8 locks *that* bids must stay hidden until
+ * resolution, not *how* an engine should represent "a state with some
+ * fields removed" internally. Outside the `'auction'` phase, `state` is
+ * `GameState` completely unchanged — v0.2 has no other hidden information
+ * anywhere (trades, for instance, are fully public on both sides), so
+ * nothing else is redacted, by design, not by omission.
+ */
+export interface PlayerView {
+  readonly viewer: PlayerId;
+  readonly state: Omit<GameState, 'phase'> & { readonly phase: ViewedPhase };
+}
+
+// ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
 
@@ -341,8 +376,8 @@ export type Command =
    * §25.6 step 4, Phase C5. Only legal while `phase.kind === 'obligation'`,
    * and only once the payer has no legal `LIQUIDATE_DEVELOPMENT` or
    * `PLEDGE_DISTRICT` option left AND this crisis hasn't already drawn
-   * emergency credit — the final rescue step before the (not yet
-   * implemented) bankruptcy step. No `tileIndex` and no player-chosen
+   * emergency credit — the final rescue step before bankruptcy (§25.6 step
+   * 5, Phase C6). No `tileIndex` and no player-chosen
    * amount: the engine draws exactly `min(EMERGENCY_CREDIT_MAX_DRAWN,
    * amountRemaining)` and adds 110% of that as debt.
    */

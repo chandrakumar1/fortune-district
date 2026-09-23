@@ -363,8 +363,8 @@ function pledgeCommand(state: GameState, command: Extract<Command, { type: 'PLED
 }
 
 /**
- * §25.6 step 4, Phase C5. The final rescue action before the (not yet
- * implemented) bankruptcy step. Only legal once the payer has genuinely
+ * §25.6 step 4, Phase C5. The final rescue action before bankruptcy
+ * (§25.6 step 5, Phase C6 — see `bankruptcyCommand` below). Only legal once the payer has genuinely
  * exhausted LIQUIDATE_DEVELOPMENT and PLEDGE_DISTRICT (rescueDistrictOptions
  * both empty) and hasn't already drawn credit for this crisis. Draws exactly
  * `min(EMERGENCY_CREDIT_MAX_DRAWN, amountRemaining)` — never more than the
