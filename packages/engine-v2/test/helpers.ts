@@ -6,7 +6,7 @@
  */
 
 import { applyCommand, createInitialState } from '../src/engine.ts';
-import type { Command, DevelopmentLevel, GameEvent, GameState, PlayerId, PlayerState, TileIndex, TurnStep } from '../src/index.ts';
+import type { Command, DevelopmentLevel, GameEvent, GameState, PlayerId, PlayerState, TileIndex, TradeOffer, TurnStep } from '../src/index.ts';
 
 export const P = ['a', 'b', 'c', 'd'] as const;
 
@@ -125,6 +125,22 @@ export function inAuction(
   returnTo?: PlayerId,
 ): GameState {
   return { ...state, phase: { kind: 'auction', tileIndex, eligible, minimumBid, bids: {}, passed: [], queue, returnTo: returnTo ?? eligible[0]! } };
+}
+
+/** PROPOSED/TEMPORARY foundational state (Phase C8) — directly places a pending trade, independent of how it was reached (normally PROPOSE_TRADE, see engine.ts). Does not touch ownership/cash — callers are responsible for a consistent underlying state. `id` defaults to an arbitrary fixed value; override it to test stale-`tradeId` scenarios. */
+export function withPendingTrade(
+  state: GameState,
+  proposer: PlayerId,
+  counterparty: PlayerId,
+  give: TradeOffer,
+  receive: TradeOffer,
+  id = 1,
+): GameState {
+  return { ...state, pendingTrade: { id, proposer, counterparty, give, receive } };
+}
+
+export function offer(districts: readonly TileIndex[] = [], cash = 0): TradeOffer {
+  return { districts, cash };
 }
 
 export function eventsOf<T extends GameEvent['type']>(events: readonly GameEvent[], type: T): Extract<GameEvent, { type: T }>[] {

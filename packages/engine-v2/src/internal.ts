@@ -24,7 +24,7 @@ import {
 } from './constants.ts';
 import type { DevelopmentLevel } from './constants.ts';
 import { fraction } from './money.ts';
-import type { Board, Credits, DistrictTile, GameEvent, GameState, NetworkId, Phase, PlayerId, RngState, TileIndex } from './types.ts';
+import type { Board, Credits, DistrictTile, GameEvent, GameState, NetworkId, PendingTrade, Phase, PlayerId, RngState, TileIndex } from './types.ts';
 
 // ---------------------------------------------------------------------------
 // Draft (mutable working copy)
@@ -54,6 +54,8 @@ export interface Draft {
   developmentSpend: Record<TileIndex, Credits>;
   /** PROPOSED/TEMPORARY foundational state (Phase C1) — see types.ts's GameState.pledged. */
   pledged: Record<TileIndex, boolean>;
+  /** §25.7, Phase C8 — see types.ts's GameState.pendingTrade. */
+  pendingTrade: PendingTrade | null;
   eventLog: GameEvent[];
   nextSeq: number;
   /** Events produced by the current applyCommand call. */
@@ -72,6 +74,7 @@ export function toDraft(state: GameState): Draft {
     development: { ...state.development },
     developmentSpend: { ...state.developmentSpend },
     pledged: { ...state.pledged },
+    pendingTrade: state.pendingTrade,
     eventLog: state.eventLog.slice(),
     nextSeq: state.nextSeq,
     newEvents: [],
@@ -91,6 +94,7 @@ export function fromDraft(d: Draft): GameState {
     development: d.development,
     developmentSpend: d.developmentSpend,
     pledged: d.pledged,
+    pendingTrade: d.pendingTrade,
     eventLog: d.eventLog,
     nextSeq: d.nextSeq,
   };

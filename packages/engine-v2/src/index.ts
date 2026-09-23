@@ -24,3 +24,4 @@ export {
   forwardDistanceToHub,
 } from './internal.ts';
 export { createInitialState, applyCommand, legalCommands, whoseDecision, hashState } from './engine.ts';
+export { validateTradeOffer } from './trade.ts';

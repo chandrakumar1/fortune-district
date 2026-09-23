@@ -90,6 +90,14 @@ function resolveLanding(d: Draft, id: PlayerId, index: number): void {
 
 export function endTurn(d: Draft, id: PlayerId): void {
   emit(d, { type: 'TURN_ENDED', player: id });
+  // Phase C8, PROVISIONAL (not a locked v0.2 rule — §12 leaves the trade
+  // lifecycle OPEN; see types.ts's PendingTrade): this slice clears any
+  // still-pending trade when the proposer's turn ends, on the reading that
+  // §25.7's "a turn's... action step" bounds a trade to that one step. A
+  // future slice could legitimately let trades persist across turns
+  // instead — that would not be reverting a bug fix. Silent (no event):
+  // nothing a player did caused this, it's structural.
+  d.pendingTrade = null;
   const current = playerOf(d, id);
   const next = nextActiveSeat(d.players, current.seat);
   startTurn(d, next.id);

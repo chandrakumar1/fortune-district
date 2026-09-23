@@ -183,6 +183,51 @@ export type Phase =
     };
 
 // ---------------------------------------------------------------------------
+// Trading (§25.7, §12, Phase C8)
+// ---------------------------------------------------------------------------
+
+/** One side of a trade: whole districts (must be owned, unpledged) plus an optional ₡ amount. Either or both may be empty/zero, but not both at once (§25.7: "property ↔ cash, property ↔ property, property + cash ↔ property, multiple assets ↔ multiple assets"). */
+export interface TradeOffer {
+  readonly districts: readonly TileIndex[];
+  readonly cash: Credits;
+}
+
+/**
+ * A single pending trade (§25.7, Phase C8). Lives alongside `phase`, not
+ * inside it: trading is an optional interaction within the active player's
+ * own `'actions'` step, not a phase of its own — `phase.kind` stays
+ * `'turn'` throughout a trade's entire proposed → accepted/cancelled
+ * lifecycle (this part — mutual confirmation, active player's own action
+ * step — is §25.7, **LOCKED**). `id` is the `TRADE_PROPOSED` event's own
+ * `seq` — a free, already-monotonic, already-unique source, reused rather
+ * than adding a second counter. Required by `ACCEPT_TRADE`/`CANCEL_TRADE`
+ * so a stale reference (an offer that has since changed or been cancelled)
+ * can never resolve the wrong trade.
+ *
+ * **PROVISIONAL/TEMPORARY, not locked:** §12 explicitly leaves "exact trade
+ * proposal/acceptance flow" **OPEN**, and the current v0.2 design says
+ * nothing about whether a trade can survive across turns, whether more than
+ * one can be pending at once, or whether offers expire. This slice makes
+ * the smallest-state choice available — **at most one** pending trade,
+ * **cleared when the proposer's turn ends** (see `endTurn` in turn.ts) —
+ * because it's the minimum needed to satisfy the LOCKED mutual-confirmation
+ * requirement, not because either choice is mandated by the design. A
+ * future slice could legitimately decide differently (multiple concurrent
+ * trades, cross-turn persistence, explicit expiry) without this being a bug
+ * fix — see README.md.
+ */
+export interface PendingTrade {
+  readonly id: number;
+  /** The active player who proposed it — always whoever was active when `PROPOSE_TRADE` was issued (§25.7: trades happen only in a turn's own action step). */
+  readonly proposer: PlayerId;
+  readonly counterparty: PlayerId;
+  /** What the proposer offers (proposer's districts/cash → counterparty). */
+  readonly give: TradeOffer;
+  /** What the proposer wants in return (counterparty's districts/cash → proposer). */
+  readonly receive: TradeOffer;
+}
+
+// ---------------------------------------------------------------------------
 // Randomness — same design as packages/engine (ADR-0001), written independently
 // ---------------------------------------------------------------------------
 
@@ -224,6 +269,8 @@ export interface GameState {
    * it `true` yet, since pledging itself is a later Phase C slice.
    */
   readonly pledged: Readonly<Record<TileIndex, boolean>>;
+  /** §25.7, Phase C8. The single in-flight trade proposal, if any — `null` whenever none is pending (the common case). See `PendingTrade`. */
+  readonly pendingTrade: PendingTrade | null;
   /** Append-only. */
   readonly eventLog: readonly GameEvent[];
   /** Next event sequence number. */
@@ -302,7 +349,44 @@ export type Command =
    * substitute for v0.1's real-time bid-window timeout, which this
    * headless, wall-clock-free engine doesn't have.
    */
-  | (BaseCommand & { readonly type: 'PASS_BID'; readonly tileIndex: TileIndex });
+  | (BaseCommand & { readonly type: 'PASS_BID'; readonly tileIndex: TileIndex })
+  /**
+   * §25.7, Phase C8. **LOCKED:** only legal for the active player, during
+   * their own `'actions'` step (§25.7: "only in a turn's optional
+   * trade/action step — after that turn's landing payment... has already
+   * fully resolved"). **PROVISIONAL** (§12 leaves the proposal/acceptance
+   * flow OPEN — this is this slice's own minimum-state choice, not a locked
+   * rule; see `PendingTrade`): if a trade is already pending, this replaces
+   * it (the old one is implicitly cancelled — `TRADE_CANCELLED` fires for
+   * it first) rather than being rejected; this is always the SAME proposer
+   * updating their own offer, since only the active player may propose and
+   * the active player never changes mid-`'actions'`-step. Validated fully
+   * again at `ACCEPT_TRADE` time — this is only a first-pass check.
+   */
+  | (BaseCommand & { readonly type: 'PROPOSE_TRADE'; readonly counterparty: PlayerId; readonly give: TradeOffer; readonly receive: TradeOffer })
+  /**
+   * §25.7, Phase C8. **LOCKED:** only legal for `pendingTrade.counterparty`
+   * — mutual confirmation, never one-sided. Re-validates everything
+   * (ownership, pledged status, both players still active, both cash
+   * amounts still affordable) before mutating anything — either the whole
+   * trade happens or nothing does. **PROVISIONAL:** requires `tradeId` to
+   * match `pendingTrade`'s current `id` (a stale reference — the offer
+   * changed or was cancelled — is rejected, never silently resolves
+   * something else) — this staleness check is this slice's own choice, a
+   * consequence of the single-pending-trade design in `PendingTrade`, not a
+   * locked rule in itself.
+   */
+  | (BaseCommand & { readonly type: 'ACCEPT_TRADE'; readonly tradeId: number })
+  /**
+   * §25.7, Phase C8. **PROVISIONAL, not locked** (§12/§17 don't say whether
+   * or when a trade may be withdrawn — see `PendingTrade`): only legal for
+   * `pendingTrade.proposer` or `pendingTrade.counterparty`, with a matching
+   * `tradeId`. This slice allows either party to cancel at any time while
+   * it's pending — the minimum needed for "mutual confirmation" (LOCKED) to
+   * mean the counterparty can actually decline, not a rule the design
+   * itself specifies.
+   */
+  | (BaseCommand & { readonly type: 'CANCEL_TRADE'; readonly tradeId: number });
 
 export type CommandType = Command['type'];
 
@@ -455,6 +539,32 @@ export type GameEvent =
       readonly winningBid: Credits | null;
       readonly revealedBids: Readonly<Record<PlayerId, Credits>>;
       readonly tieBroken: boolean;
+    })
+  /** §25.7, Phase C8. A trade offer was proposed (or replaced an existing one — see `TRADE_CANCELLED` immediately before, if so). */
+  | (BaseEvent & {
+      readonly type: 'TRADE_PROPOSED';
+      readonly tradeId: number;
+      readonly proposer: PlayerId;
+      readonly counterparty: PlayerId;
+      readonly give: TradeOffer;
+      readonly receive: TradeOffer;
+    })
+  /**
+   * §25.7, Phase C8. A pending trade was withdrawn — explicitly by a party
+   * (`CANCEL_TRADE`) or implicitly superseded by the same proposer's new
+   * `PROPOSE_TRADE`. Note: a trade left pending when its proposer's own
+   * turn ends is also cleared, but silently — no event, since nothing a
+   * player did caused it; see `endTurn` in turn.ts.
+   */
+  | (BaseEvent & { readonly type: 'TRADE_CANCELLED'; readonly tradeId: number; readonly cancelledBy: PlayerId })
+  /** §25.7, Phase C8. Both parties confirmed — the trade resolved atomically: `give` moved from `proposer` to `counterparty`, `receive` moved the other way. */
+  | (BaseEvent & {
+      readonly type: 'TRADE_RESOLVED';
+      readonly tradeId: number;
+      readonly proposer: PlayerId;
+      readonly counterparty: PlayerId;
+      readonly give: TradeOffer;
+      readonly receive: TradeOffer;
     });
 
 export type GameEventType = GameEvent['type'];
@@ -477,6 +587,7 @@ export type RuleViolationCode =
   | 'BANKRUPTCY_NOT_ALLOWED'
   | 'NOT_ELIGIBLE_TO_BID'
   | 'INVALID_BID'
+  | 'TRADE_NOT_ALLOWED'
   | 'INVALID_PLAYER_COUNT'
   | 'MATCH_ALREADY_STARTED';
 

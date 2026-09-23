@@ -9,6 +9,7 @@
 
 import { auctionFullyResolved, closeAuction, openAuction, passBid, submitBid } from './auction.ts';
 import { BOARD } from './board.ts';
+import { cancelTrade, proposeTrade, resolveTrade, validateTradeOffer } from './trade.ts';
 import { DEVELOPMENTS_PER_TURN, EMERGENCY_CREDIT_MAX_DRAWN, MAX_PLAYERS, MIN_PLAYERS, STARTING_CASH } from './constants.ts';
 import type { DevelopmentLevel } from './constants.ts';
 import {
@@ -57,6 +58,7 @@ export function createInitialState(config: MatchConfig): GameState {
     development: {},
     developmentSpend: {},
     pledged,
+    pendingTrade: null,
     eventLog: [],
     nextSeq: 0,
   };
@@ -96,6 +98,10 @@ export function applyCommand(state: GameState, command: Command): ApplyResult {
     case 'SUBMIT_BID':
     case 'PASS_BID':
       return auctionCommand(state, command);
+    case 'PROPOSE_TRADE':
+    case 'ACCEPT_TRADE':
+    case 'CANCEL_TRADE':
+      return tradeCommand(state, command);
     default:
       return fail('UNKNOWN_COMMAND', `Unknown command ${(command as { type: string }).type}.`, command);
   }
@@ -504,6 +510,60 @@ function auctionCommand(state: GameState, command: Extract<Command, { type: 'SUB
   return ok(d);
 }
 
+/**
+ * §25.7, Phase C8. `PROPOSE_TRADE`/`ACCEPT_TRADE`/`CANCEL_TRADE`, all only
+ * legal during the active player's own `'actions'` step (§25.7: "only in a
+ * turn's optional trade/action step — after that turn's landing payment...
+ * has already fully resolved"). Unlike every other rescue/auction command,
+ * `ACCEPT_TRADE`/`CANCEL_TRADE` can legally be issued by someone who is
+ * NOT `state.phase.activePlayer` (the counterparty, responding during the
+ * active player's window) — this is why trading has its own top-level
+ * dispatch entry rather than living inside `turnCommand`, which gates
+ * everything on `command.by === activePlayer` before it can even look at
+ * the specific command type.
+ */
+function tradeCommand(state: GameState, command: Extract<Command, { type: 'PROPOSE_TRADE' } | { type: 'ACCEPT_TRADE' } | { type: 'CANCEL_TRADE' }>): ApplyResult {
+  if (state.phase.kind !== 'turn' || state.phase.step.kind !== 'actions') {
+    return fail('WRONG_PHASE', "Trading is only allowed during a turn's action window.", command);
+  }
+
+  if (command.type === 'PROPOSE_TRADE') {
+    const proposer = command.by;
+    if (proposer !== state.phase.activePlayer) return fail('NOT_YOUR_TURN', 'Only the active player may propose a trade.', command);
+    const { counterparty, give, receive } = command;
+    const reason = validateTradeOffer(state, proposer, counterparty, give, receive);
+    if (reason) return fail('TRADE_NOT_ALLOWED', reason, command);
+
+    const d = toDraft(state);
+    proposeTrade(d, proposer, counterparty, give, receive);
+    return ok(d);
+  }
+
+  const trade = state.pendingTrade;
+  if (!trade) return fail('TRADE_NOT_ALLOWED', 'No trade is pending.', command);
+  if (command.tradeId !== trade.id) return fail('TRADE_NOT_ALLOWED', 'That trade is no longer pending.', command);
+
+  if (command.type === 'CANCEL_TRADE') {
+    if (command.by !== trade.proposer && command.by !== trade.counterparty) {
+      return fail('NOT_YOUR_TURN', 'Only a party to this trade may cancel it.', command);
+    }
+    const d = toDraft(state);
+    cancelTrade(d, command.by);
+    return ok(d);
+  }
+
+  // ACCEPT_TRADE — re-validate everything against the current state before
+  // mutating anything: ownership/pledged/active/cash may all have drifted
+  // since the offer was proposed.
+  if (command.by !== trade.counterparty) return fail('NOT_YOUR_TURN', 'Only the counterparty may accept this trade.', command);
+  const reason = validateTradeOffer(state, trade.proposer, trade.counterparty, trade.give, trade.receive);
+  if (reason) return fail('TRADE_NOT_ALLOWED', reason, command);
+
+  const d = toDraft(state);
+  resolveTrade(d);
+  return ok(d);
+}
+
 // ---------------------------------------------------------------------------
 // legalCommands / whoseDecision
 // ---------------------------------------------------------------------------
@@ -531,25 +591,35 @@ export function legalCommands(state: GameState, actor: Actor): readonly Command[
     }
 
     case 'turn': {
-      if (actor !== state.phase.activePlayer) return [];
       const by = actor;
+      const trade = state.pendingTrade;
+      const out: Command[] = [];
+      // A trade's counterparty may respond even though it isn't their turn
+      // — trading is the one interaction in this phase available to a
+      // non-active player (§25.7: mutual confirmation from both sides).
+      // (`pendingTrade.proposer` is always the active player structurally,
+      // so this never actually adds anything for a non-active proposer —
+      // included for symmetry/robustness, not because it's reachable.)
+      if (trade && by === trade.counterparty) out.push({ type: 'ACCEPT_TRADE', by, tradeId: trade.id });
+      if (trade && (by === trade.proposer || by === trade.counterparty)) out.push({ type: 'CANCEL_TRADE', by, tradeId: trade.id });
+
+      if (actor !== state.phase.activePlayer) return out;
       const step = state.phase.step;
 
       switch (step.kind) {
         case 'roll':
-          return [{ type: 'ADVANCE', by }];
+          out.push({ type: 'ADVANCE', by });
+          return out;
 
         case 'buy_or_decline': {
           const tile = districtAt(state.board, step.tileIndex);
           const player = state.players.find((p) => p.id === by);
-          const out: Command[] = [];
           if (player && player.cash >= tile.price) out.push({ type: 'BUY_DISTRICT', by, tileIndex: step.tileIndex });
           out.push({ type: 'DECLINE_DISTRICT', by, tileIndex: step.tileIndex });
           return out;
         }
 
         case 'actions': {
-          const out: Command[] = [];
           const player = state.players.find((p) => p.id === by);
           if (player) {
             if (step.developmentsThisTurn < DEVELOPMENTS_PER_TURN) {
