@@ -19,4 +19,6 @@ export interface RoomLike {
 export interface ClientLike {
   joinOrCreate(roomName: string, options?: Record<string, unknown>): Promise<RoomLike>;
   joinById(roomId: string, options?: Record<string, unknown>): Promise<RoomLike>;
+  /** S29 (Quick match): always a NEW room, so the caller is its creator. The real SDK has it; test doubles may omit it. */
+  create?(roomName: string, options?: Record<string, unknown>): Promise<RoomLike>;
 }

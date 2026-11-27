@@ -22,9 +22,13 @@ export {
   emergencyCreditDebtFor,
   minimumBidFor,
   forwardDistanceToHub,
+  pulseModifierFor,
 } from './internal.ts';
 export { createInitialState, applyCommand, legalCommands, whoseDecision, hashState } from './engine.ts';
+export { highestBid, nextMinimumBid } from './auction.ts';
 export { validateTradeOffer } from './trade.ts';
+export { passiveYieldFor } from './passive.ts';
+export { drawPulseEvent } from './pulse.ts';
 export { netWorthFor } from './wealth.ts';
 export type { NetWorthBreakdown } from './wealth.ts';
 export { projectForPlayer } from './view.ts';

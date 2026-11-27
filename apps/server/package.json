@@ -2,7 +2,7 @@
   "name": "@fortune-district/server",
   "version": "0.1.0",
   "private": true,
-  "description": "Colyseus authoritative server for Fortune District: one room per match, the engine is the only thing that changes GameState (ARCHITECTURE §5, ADR-0004).",
+  "description": "Colyseus authoritative server for Fortune District: one room per match, the engine is the only thing that changes GameState (ARCHITECTURE \u00a75, ADR-0004).",
   "license": "UNLICENSED",
   "type": "module",
   "scripts": {
@@ -15,6 +15,9 @@
     "@colyseus/core": "0.18.14",
     "@colyseus/schema": "5.0.32",
     "@colyseus/ws-transport": "0.18.2",
+    "@fortune-district/engine-v2": "0.1.0",
+    "@fortune-district/protocol": "0.1.0",
+    "@fortune-district/simulator": "0.1.0",
     "express": "5.2.1"
   },
   "devDependencies": {

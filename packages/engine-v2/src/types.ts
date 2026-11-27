@@ -5,10 +5,13 @@
  * plain, JSON-serialisable data — no classes, `Date`, `Map`/`Set`, functions.
  * No `enum`/`namespace`/parameter properties (erasable syntax only).
  *
- * Scope: only what docs/GAME_DESIGN_V0.2.md §25.0–§25.5 locks/proposes for
- * board, movement, purchase, income and development. No auctions, trading,
- * pledging, emergency credit, bankruptcy, Market Pressure, or round concept —
- * see README.md for the exact boundary.
+ * Scope: §25.0–§25.5 (board/movement/purchase/income/development), plus
+ * later Phase C slices for auctions/pledging/emergency credit/trading — see
+ * README.md for the exact boundary. Restored founding pillars (product
+ * decision, v0.2 restoration pass) reintroduced a round concept
+ * (`GameState.round`/`turnInRound`, `ROUND_COUNT` in constants.ts) and
+ * removed elimination/bankruptcy entirely — no `DECLARE_BANKRUPTCY`
+ * command, no `active` player flag; see `Phase`'s own doc comment.
  */
 
 // ---------------------------------------------------------------------------
@@ -27,7 +30,7 @@ export type TileIndex = number;
 /** Seat order index, 0-based. Assigned by seeded shuffle at START_MATCH. */
 export type Seat = number;
 
-/** Who issued a command. `'host'` starts the match; no other host-only command exists in this slice. */
+/** Who issued a command. `'host'` starts the match (`START_MATCH`) and lapses an absent payer's obligation (`LAPSE_OBLIGATION`); no other host-only command exists. */
 export type Actor = PlayerId | 'host';
 
 /** The six locked networks (docs/GAME_DESIGN_V0.2.md §25.0). */
@@ -73,24 +76,27 @@ export interface PlayerState {
   readonly cash: Credits;
   readonly position: TileIndex;
   /**
-   * Whether the player is still part of active economic play
-   * (docs/GAME_DESIGN_V0.2.md §4, §25.9) — positive framing, not a
-   * "bankrupt" flag. Starts `true`; `DECLARE_BANKRUPTCY` (Phase C6) sets it
-   * `false`, permanently, for the rest of the match — the player becomes an
-   * observer (§25.9): their seat/identity is preserved, they are simply
-   * skipped by turn progression and can never become the active player
-   * again.
-   */
-  readonly active: boolean;
-  /**
-   * Outstanding emergency-credit repayment balance (§25.6, §25.10) — the
-   * only debt-like ledger in v0.2. Increased by `DRAW_EMERGENCY_CREDIT`
-   * (Phase C5, §25.6 step 4). There is no repayment mechanism in this
-   * slice — see README.md — so once non-zero, `debt` only ever grows until
-   * `DECLARE_BANKRUPTCY` (Phase C6) discharges it to `0` (§25.9: discharged,
-   * never transferred to another player).
+   * Persistent, non-eliminating financial obligation (restored founding
+   * pillar — product decision, v0.2 restoration pass; mirrors v0.1's debt
+   * ledger, packages/engine/src/types.ts's `PlayerState.debt`). Grows from
+   * two sources, both via the shared `closeOrContinueObligation` helper
+   * (internal.ts): (1) a landing payment's shortfall beyond the 25% cash
+   * cap once every voluntary rescue option (liquidate/pledge/emergency
+   * credit) is exhausted or declined, and (2) emergency-credit interest
+   * (unchanged from the prior v0.2 slice). There is no elimination path —
+   * a player with debt keeps taking turns for the rest of the match; debt
+   * only ever reduces their final net worth (wealth.ts). No repayment
+   * mechanism exists in this slice (see README.md), matching the prior
+   * v0.2 behavior for emergency-credit debt specifically.
    */
   readonly debt: Credits;
+  /**
+   * Whether this player has drawn emergency credit at any point this
+   * match (§25.6 step 4). This resolves the emergency-credit usage limit
+   * as "once per match." Starts false and becomes permanently true after
+   * the first successful DRAW_EMERGENCY_CREDIT for this player.
+   */
+  readonly emergencyCreditUsedThisMatch: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -102,19 +108,24 @@ export interface PlayerState {
  * (§25.8, Phase C7/C10). Two distinct origins now reach the `'auction'`
  * phase, and each resumes differently:
  *
- * - A **bankruptcy release** (§25.9, Phase C7) ends the bankrupt player's
- *   turn entirely — once the cascade finishes, the next active seat begins
- *   a genuinely new turn (`startTurn`: a fresh roll).
  * - A **declined district** (§25.2, Phase C10) happens mid-turn, before
  *   that player has reached their `'actions'` step at all — the SAME
  *   player's own still-open turn must resume exactly where it left off
  *   (their `'actions'` step, no new roll), not start over.
+ * - The `'startTurn'` variant existed for a **bankruptcy release** (a
+ *   removed player's assets re-entering play via auction, ending their
+ *   turn entirely so the next seat could begin a genuinely new one). The
+ *   restored founding pillars (product decision, v0.2 restoration pass)
+ *   removed elimination/bankruptcy entirely — `DECLARE_BANKRUPTCY` no
+ *   longer exists, so nothing in the engine constructs `'startTurn'`
+ *   anymore. The variant is left in place rather than deleted (a larger,
+ *   not-strictly-required type refactor — see the restoration's own final
+ *   report for why), but it is presently unreachable through real play.
  *
  * This discriminator is a **PROVISIONAL implementation detail**, not a new
- * gameplay rule: §25.2/§25.8 require both resume behaviors described above,
- * but the design says nothing about how an engine should represent "resume
- * here" internally — this is the minimal shape needed to keep the two
- * already-required behaviors distinct.
+ * gameplay rule: §25.2/§25.8 require the decline-resume behavior described
+ * above, but the design says nothing about how an engine should represent
+ * "resume here" internally.
  */
 export type AuctionReturn =
   | { readonly kind: 'startTurn'; readonly player: PlayerId }
@@ -133,29 +144,36 @@ export type TurnStep =
   | { readonly kind: 'actions'; readonly developmentsThisTurn: number };
 
 /**
- * `'obligation'` (§25.6): entered when a landing payment exceeds the payer's
- * cash. The turn does not proceed to the action window until the shortfall
- * is covered by the rescue sequence — `LIQUIDATE_DEVELOPMENT` (Phase C2,
- * step 2), `PLEDGE_DISTRICT` (Phase C3, step 3), `DRAW_EMERGENCY_CREDIT`
- * (Phase C5, step 4), and `DECLARE_BANKRUPTCY` (Phase C6, step 5), offered
- * in that strict priority order (see `legalCommands` in engine.ts —
- * liquidation while any remains, else pledge while any remains, else
- * emergency credit once, else bankruptcy). This is the true last resort:
- * once reached, the payer has no other legal command.
+ * `'obligation'` (§25.6, adapted by the restored founding pillars — product
+ * decision, v0.2 restoration pass): entered when a landing payment exceeds
+ * the payer's 25% cash cap (`PAYMENT_CAP_MULTIPLIER`, turn.ts). The payer
+ * may voluntarily reduce the shortfall via `LIQUIDATE_DEVELOPMENT` (step 2),
+ * `PLEDGE_DISTRICT` (step 3), or `DRAW_EMERGENCY_CREDIT` (step 4, once per
+ * match) — offered in that strict priority order (see `legalCommands` in
+ * engine.ts) — but none of this is mandatory: the instant no further rescue
+ * option exists, `closeOrContinueObligation` (internal.ts) automatically
+ * converts whatever remains into persistent `PlayerState.debt` and closes
+ * the phase. There is no terminal "player is out" step — this phase always
+ * resolves, atomically, back into the payer's own `'turn'`/`'actions'` step.
  *
- * `'auction'` (§25.8, §11, Phase C7/C10): a district — released by
- * bankruptcy, or declined by the player who landed on it (§25.2) — is up
- * for immediate sealed-bid auction — reusing packages/engine's existing
- * auction mechanic (hidden simultaneous bids, revealed together at
- * resolution) rather than inventing a new format, restricted to `active`
- * players. Resolves automatically once every eligible player has either
- * bid or passed (no host-issued close command and no real-time timer, since
- * this engine has neither wall-clock time nor a distinguished "host" actor
- * mid-match) — see `auction.ts`.
+ * `'auction'` (§25.8, §11, Phase C10): a district declined by the player who
+ * landed on it (§25.2) is up for immediate auction — since S18b an open,
+ * ascending one (every bid public, each must beat the last, closed by the
+ * host's CLOSE_AUCTION), superseding the sealed-bid format reused from
+ * packages/engine.
+ * Every seated player is eligible (§25.8: "everyone is eligible" — the prior
+ * v0.2 slice's `active`-only restriction no longer applies, since
+ * elimination was removed by the restored founding pillars). Resolves
+ * automatically once every eligible player has either bid or passed (no
+ * host-issued close command and no real-time timer, since this engine has
+ * neither wall-clock time nor a distinguished "host" actor mid-match) — see
+ * `auction.ts`.
  *
- * `'ended'` (§2, §3, §25.9, Phase C6): exactly one financially active
- * player remains. The match is over — no further command is legal (every
- * other phase's handlers reject anything issued once `kind` is `'ended'`).
+ * `'ended'` (§2, §3, restored founding pillars): the match has completed
+ * its fixed `ROUND_COUNT` (constants.ts) rounds. `winner` is whoever has the
+ * highest final net worth (`netWorthFor`, wealth.ts) — never an elimination
+ * outcome. No further command is legal (every other phase's handlers reject
+ * anything issued once `kind` is `'ended'`).
  */
 export type Phase =
   | { readonly kind: 'lobby' }
@@ -171,27 +189,36 @@ export type Phase =
       /** ₡ still owed after cash and any liquidation/pledging/credit so far. Always > 0 while this phase is active. */
       readonly amountRemaining: Credits;
       /**
-       * §25.6 step 4, Phase C5. Whether `DRAW_EMERGENCY_CREDIT` has already
-       * been used for THIS crisis (obligation instance) — reset to `false`
-       * every time a fresh obligation opens (`OBLIGATION_OPENED`). Emergency
-       * credit may be drawn at most once per crisis, independent of any
-       * pre-existing `PlayerState.debt` carried over from an earlier one.
+       * §25.6 step 4. Whether `DRAW_EMERGENCY_CREDIT` has already been used
+       * for THIS crisis (obligation instance) — remains per-crisis
+       * bookkeeping, independent of any pre-existing `PlayerState.debt`
+       * carried over from an earlier one. As of the once-per-match usage
+       * limit (resolving OQ-25), a *newly opened* obligation no longer
+       * always starts this `false`: `turn.ts`'s `resolveLanding` seeds it
+       * from `PlayerState.emergencyCreditUsedThisMatch` instead, so a
+       * player who already drew credit earlier in the match starts their
+       * next crisis with this already `true` — emergency credit is
+       * therefore usable at most once per match, not once per crisis.
        */
       readonly emergencyCreditUsed: boolean;
     }
   | {
       readonly kind: 'auction';
-      /** §25.8/§25.9, Phase C7. The district currently up for sealed bid — always unowned for the lifetime of this phase. */
+      /** §25.8/§25.9, Phase C7. The district currently up for auction — always unowned for the lifetime of this phase. */
       readonly tileIndex: TileIndex;
       /**
-       * Active players eligible to bid, fixed for the lifetime of this
-       * auction (§25.8: "everyone is eligible", restricted to `active`
-       * players for v0.2's bankruptcy/elimination model — §4, §25.9).
+       * Players eligible to bid, fixed for the lifetime of this auction
+       * (§25.8: "everyone is eligible" — every seated player, since the
+       * restored founding pillars removed the `active`-only elimination
+       * restriction a prior v0.2 slice had here).
        */
       readonly eligible: readonly PlayerId[];
-      /** ₡ minimum legal bid — half the district's fixed tier price (§25.8, `AUCTION_MIN_BID_MULTIPLIER`). */
+      /** ₡ OPENING bid — 75% of the district's fixed tier price (§25.8, `AUCTION_MIN_BID_MULTIPLIER`; S18b). Once someone has bid, the next bid must beat the current high bid instead (`nextMinimumBid`, auction.ts). */
       readonly minimumBid: Credits;
-      /** Sealed bids received so far, keyed by bidder. Revealed together in `AUCTION_RESOLVED`. */
+      /**
+       * S18b ascending auction: each bidder's LATEST bid, public. The current high bid is the largest entry — always
+       * unique, since every new bid must exceed it. A player may bid again whenever they are not the high bidder.
+       */
       readonly bids: Readonly<Record<PlayerId, Credits>>;
       /** Eligible players who have explicitly declined to bid this auction. */
       readonly passed: readonly PlayerId[];
@@ -202,7 +229,7 @@ export type Phase =
     }
   | {
       readonly kind: 'ended';
-      /** The last remaining financially active player (§25.9, §3's table: "Winner: Last financially active player remaining"). */
+      /** The player with the highest final net worth (`netWorthFor`, wealth.ts) after round `ROUND_COUNT` completes — restored founding pillar (product decision, v0.2 restoration pass). Never an elimination outcome. Ties keep seat order (stable sort) — see `endMatch` in turn.ts. */
       readonly winner: PlayerId;
     };
 
@@ -210,45 +237,63 @@ export type Phase =
 // Trading (§25.7, §12, Phase C8)
 // ---------------------------------------------------------------------------
 
-/** One side of a trade: whole districts (must be owned, unpledged) plus an optional ₡ amount. Either or both may be empty/zero, but not both at once (§25.7: "property ↔ cash, property ↔ property, property + cash ↔ property, multiple assets ↔ multiple assets"). */
+/**
+ * One side of a trade: at most one district (owned by that side, unpledged;
+ * developed districts are allowed and keep their development) plus an
+ * optional ₡ amount. **LOCKED** (product decision, superseding §25.7's
+ * original open-ended framing; S13b owner-approved change): a side is
+ * (a) one district, no cash, (b) one district plus a cash amount from
+ * `TRADE_CASH_TIERS` (constants.ts), or (c) no district, a cash tier alone —
+ * never more than one district, never an arbitrary cash amount, and at least
+ * one district across the two sides. See `validateTradeOffer` in trade.ts
+ * for the enforced shape.
+ */
 export interface TradeOffer {
   readonly districts: readonly TileIndex[];
   readonly cash: Credits;
 }
 
 /**
- * A single pending trade (§25.7, Phase C8). Lives alongside `phase`, not
- * inside it: trading is an optional interaction within the active player's
- * own `'actions'` step, not a phase of its own — `phase.kind` stays
- * `'turn'` throughout a trade's entire proposed → accepted/cancelled
- * lifecycle (this part — mutual confirmation, active player's own action
- * step — is §25.7, **LOCKED**). `id` is the `TRADE_PROPOSED` event's own
- * `seq` — a free, already-monotonic, already-unique source, reused rather
- * than adding a second counter. Required by `ACCEPT_TRADE`/`CANCEL_TRADE`
- * so a stale reference (an offer that has since changed or been cancelled)
- * can never resolve the wrong trade.
+ * A single pending trade offer (§25.7, Phase C8). Lives alongside `phase`,
+ * not inside it: trading is an optional interaction within the active
+ * player's own `'actions'` step, not a phase of its own. `id` is the
+ * `TRADE_PROPOSED` event's own `seq` — a free, already-monotonic,
+ * already-unique source, reused rather than adding a second counter.
+ * Required by `ACCEPT_TRADE`/`CANCEL_TRADE` so a stale reference (an offer
+ * that has since changed or been cancelled) can never resolve the wrong
+ * trade.
  *
- * **PROVISIONAL/TEMPORARY, not locked:** §12 explicitly leaves "exact trade
- * proposal/acceptance flow" **OPEN**, and the current v0.2 design says
- * nothing about whether a trade can survive across turns, whether more than
- * one can be pending at once, or whether offers expire. This slice makes
- * the smallest-state choice available — **at most one** pending trade,
- * **cleared when the proposer's turn ends** (see `endTurn` in turn.ts) —
- * because it's the minimum needed to satisfy the LOCKED mutual-confirmation
- * requirement, not because either choice is mandated by the design. A
- * future slice could legitimately decide differently (multiple concurrent
- * trades, cross-turn persistence, explicit expiry) without this being a bug
- * fix — see README.md.
+ * **LOCKED lifecycle** (product decision, superseding this field's earlier
+ * PROVISIONAL single-slot design — see README.md for the history): a
+ * proposer may have **at most one** pending offer at a time (held in
+ * `GameState.pendingTrades`, keyed by proposer — multiple different
+ * proposers may each have one outstanding simultaneously); posting a new
+ * offer silently cancels that same proposer's previous one; the offer is
+ * non-blocking (the recipient may accept or cancel during any later
+ * player's turn, not only the proposer's own); and it expires at the end of
+ * the proposer's **next** turn if neither party has acted on it by then —
+ * see `survivedProposerTurnEnd` below and `endTurn` in turn.ts.
  */
 export interface PendingTrade {
   readonly id: number;
-  /** The active player who proposed it — always whoever was active when `PROPOSE_TRADE` was issued (§25.7: trades happen only in a turn's own action step). */
+  /** The player who proposed it — any player, at any step of a `'turn'` phase (S19; previously only the active player's own `'actions'` step). Also this trade's key in `GameState.pendingTrades`. */
   readonly proposer: PlayerId;
   readonly counterparty: PlayerId;
-  /** What the proposer offers (proposer's districts/cash → counterparty). */
+  /** What the proposer offers (proposer's district/cash → counterparty). */
   readonly give: TradeOffer;
-  /** What the proposer wants in return (counterparty's districts/cash → proposer). */
+  /** What the proposer wants in return (counterparty's district/cash → proposer). */
   readonly receive: TradeOffer;
+  /**
+   * Expiry bookkeeping (LOCKED: "void at the end of the proposer's next
+   * turn"). Starts `false` when proposed on the proposer's own turn — that
+   * turn is not yet the proposer's "next" turn, so it must survive that
+   * turn's own `TURN_ENDED`. S19: starts `true` when proposed during another
+   * player's turn — the proposer's upcoming turn IS their next turn. `endTurn` (turn.ts) flips this to `true` the first
+   * time this proposer's turn ends after the offer exists; the SECOND time
+   * (the proposer's own next turn) the offer is withdrawn instead. A single
+   * boolean is sufficient — no separate turn-number counter is needed.
+   */
+  readonly survivedProposerTurnEnd: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -271,10 +316,31 @@ export interface MatchConfig {
   readonly players: readonly { readonly id: PlayerId; readonly displayName: string }[];
 }
 
+/**
+ * S27b — one City Pulse event (head of §25, LOCKED): from `round` on, `boosted`'s districts earn ×3/2 landing income
+ * and `suppressed`'s ×3/5, until the next event replaces it (or the match ends). Two different networks, neither of
+ * which appeared (in either role) in the event immediately before. Landing income only.
+ */
+export interface CityPulseEvent {
+  readonly round: number;
+  readonly boosted: NetworkId;
+  readonly suppressed: NetworkId;
+}
+
+/** S27b — the City Pulse state: the active event (null before round 4) and the telegraphed next one (null when none is announced). */
+export interface CityPulseState {
+  readonly active: CityPulseEvent | null;
+  readonly next: CityPulseEvent | null;
+}
+
 export interface GameState {
   readonly matchId: MatchId;
   readonly config: MatchConfig;
   readonly rng: RngState;
+  /** Restored founding pillar (product decision, v0.2 restoration pass) — mirrors packages/engine/src/types.ts's GameState.round exactly: 1-based, incremented in turn.ts's `endRound` once every seat has had one turn, fixed at ROUND_COUNT (constants.ts). */
+  readonly round: number;
+  /** Index into seat order within the current round — mirrors packages/engine's `turnInRound`. */
+  readonly turnInRound: number;
   readonly phase: Phase;
   readonly board: Board;
   /** In seat order once the match has started. */
@@ -293,8 +359,10 @@ export interface GameState {
    * it `true` yet, since pledging itself is a later Phase C slice.
    */
   readonly pledged: Readonly<Record<TileIndex, boolean>>;
-  /** §25.7, Phase C8. The single in-flight trade proposal, if any — `null` whenever none is pending (the common case). See `PendingTrade`. */
-  readonly pendingTrade: PendingTrade | null;
+  /** §25.7, Phase C8. Every in-flight trade offer, keyed by its proposer — absent key = that player has no pending offer (the common case). At most one entry per proposer; multiple different proposers may each have one simultaneously. See `PendingTrade`. */
+  readonly pendingTrades: Readonly<Record<PlayerId, PendingTrade>>;
+  /** S27b — City Pulse (head of §25): the active event and the announced next one. Never holds an event before it is telegraphed. */
+  readonly cityPulse: CityPulseState;
   /** Append-only. */
   readonly eventLog: readonly GameEvent[];
   /** Next event sequence number. */
@@ -315,7 +383,7 @@ export interface GameState {
  * ("simultaneous hidden bids, revealed together at resolution") — see
  * `view.ts`.
  */
-export type ViewedAuctionPhase = Omit<Extract<Phase, { readonly kind: 'auction' }>, 'bids'> & { readonly myBid: Credits | null };
+export type ViewedAuctionPhase = Extract<Phase, { readonly kind: 'auction' }> & { readonly myBid: Credits | null };
 
 /** `Phase`, as seen by one specific viewer — identical to `Phase` except during an auction, where `ViewedAuctionPhase` replaces the `'auction'` variant. */
 export type ViewedPhase = Exclude<Phase, { readonly kind: 'auction' }> | ViewedAuctionPhase;
@@ -346,6 +414,19 @@ interface BaseCommand {
 
 export type Command =
   | (BaseCommand & { readonly type: 'START_MATCH' })
+  /**
+   * S9b. Host-only; legal only while `phase.kind === 'obligation'`. Leaves the outstanding remainder unpaid: it
+   * becomes persistent debt, `DEBT_RECORDED` + `OBLIGATION_SETTLED` are emitted, and play continues at the payer's
+   * action step — exactly the existing no-rescue-options-left outcome (`recordShortfallAsDebt`, internal.ts). Never
+   * liquidates, pledges or draws credit. Submitted by the server only when an absent payer's obligation window expires.
+   */
+  | (BaseCommand & { readonly type: 'LAPSE_OBLIGATION' })
+  /**
+   * S18b, host-only: close the open ascending auction — the current high bidder (if any) wins and pays their bid;
+   * with no bid the district stays unowned. Submitted by the server when the auction's clock runs out (8 s from
+   * opening, reset to 5 s after every new bid) or once nobody but the high bidder can still act.
+   */
+  | (BaseCommand & { readonly type: 'CLOSE_AUCTION'; readonly tileIndex: TileIndex })
   | (BaseCommand & { readonly type: 'ADVANCE' })
   | (BaseCommand & { readonly type: 'BUY_DISTRICT'; readonly tileIndex: TileIndex })
   | (BaseCommand & { readonly type: 'DECLINE_DISTRICT'; readonly tileIndex: TileIndex })
@@ -373,26 +454,22 @@ export type Command =
    */
   | (BaseCommand & { readonly type: 'RECOVER_PLEDGE'; readonly tileIndex: TileIndex })
   /**
-   * §25.6 step 4, Phase C5. Only legal while `phase.kind === 'obligation'`,
-   * and only once the payer has no legal `LIQUIDATE_DEVELOPMENT` or
-   * `PLEDGE_DISTRICT` option left AND this crisis hasn't already drawn
-   * emergency credit — the final rescue step before bankruptcy (§25.6 step
-   * 5, Phase C6). No `tileIndex` and no player-chosen
-   * amount: the engine draws exactly `min(EMERGENCY_CREDIT_MAX_DRAWN,
-   * amountRemaining)` and adds 110% of that as debt.
+   * §25.6 step 4. Only legal while `phase.kind === 'obligation'`, and only
+   * once the payer has no legal `LIQUIDATE_DEVELOPMENT` or `PLEDGE_DISTRICT`
+   * option left AND `phase.emergencyCreditUsed` is still `false` — the final
+   * VOLUNTARY rescue option (restored founding pillars, v0.2 restoration
+   * pass: there is no longer a mandatory terminal step after this one —
+   * once it too is unavailable, `closeOrContinueObligation` automatically
+   * converts whatever remains into persistent debt; see `Phase`'s own
+   * `'obligation'` doc comment). No `tileIndex` and no player-chosen amount:
+   * the engine draws exactly `min(EMERGENCY_CREDIT_MAX_DRAWN,
+   * amountRemaining)` and adds 110% of that as debt. Usable at most once per
+   * match, not once per crisis: a successful draw also sets `PlayerState.
+   * emergencyCreditUsedThisMatch` permanently `true`, which every
+   * subsequently-opened obligation for this player then inherits into its
+   * own `phase.emergencyCreditUsed` (see `resolveLanding` in turn.ts).
    */
   | (BaseCommand & { readonly type: 'DRAW_EMERGENCY_CREDIT' })
-  /**
-   * §25.6 step 5, §25.9, Phase C6. Only legal while `phase.kind ===
-   * 'obligation'`, and only once the payer has no legal
-   * `LIQUIDATE_DEVELOPMENT` or `PLEDGE_DISTRICT` option AND has already
-   * drawn this crisis's one `DRAW_EMERGENCY_CREDIT` — the true last resort.
-   * Releases every district the payer owns (outright or pledged) back to
-   * unowned, discharges their debt, marks them permanently inactive, and
-   * closes the obligation (the remainder goes unpaid — there is nothing
-   * left to collect it from).
-   */
-  | (BaseCommand & { readonly type: 'DECLARE_BANKRUPTCY' })
   /**
    * §25.8, Phase C7. Only legal while `phase.kind === 'auction'`, for an
    * eligible (active) player who hasn't yet bid or passed this auction, for
@@ -410,40 +487,30 @@ export type Command =
    */
   | (BaseCommand & { readonly type: 'PASS_BID'; readonly tileIndex: TileIndex })
   /**
-   * §25.7, Phase C8. **LOCKED:** only legal for the active player, during
-   * their own `'actions'` step (§25.7: "only in a turn's optional
-   * trade/action step — after that turn's landing payment... has already
-   * fully resolved"). **PROVISIONAL** (§12 leaves the proposal/acceptance
-   * flow OPEN — this is this slice's own minimum-state choice, not a locked
-   * rule; see `PendingTrade`): if a trade is already pending, this replaces
-   * it (the old one is implicitly cancelled — `TRADE_CANCELLED` fires for
-   * it first) rather than being rejected; this is always the SAME proposer
-   * updating their own offer, since only the active player may propose and
-   * the active player never changes mid-`'actions'`-step. Validated fully
-   * again at `ACCEPT_TRADE` time — this is only a first-pass check.
+   * §25.7, Phase C8. **LOCKED, revised (S19):** legal for any player at any
+   * step of a `'turn'` phase — never during an `'obligation'` (the §25.7
+   * exploit guard) or an `'auction'`. If this proposer already has a pending
+   * offer (`GameState.pendingTrades[by]`), this replaces it (the old one is
+   * implicitly cancelled — `TRADE_CANCELLED` fires for it first). Validated
+   * fully again at `ACCEPT_TRADE` time — this is only a first-pass check.
    */
   | (BaseCommand & { readonly type: 'PROPOSE_TRADE'; readonly counterparty: PlayerId; readonly give: TradeOffer; readonly receive: TradeOffer })
   /**
-   * §25.7, Phase C8. **LOCKED:** only legal for `pendingTrade.counterparty`
-   * — mutual confirmation, never one-sided. Re-validates everything
-   * (ownership, pledged status, both players still active, both cash
-   * amounts still affordable) before mutating anything — either the whole
-   * trade happens or nothing does. **PROVISIONAL:** requires `tradeId` to
-   * match `pendingTrade`'s current `id` (a stale reference — the offer
-   * changed or was cancelled — is rejected, never silently resolves
-   * something else) — this staleness check is this slice's own choice, a
-   * consequence of the single-pending-trade design in `PendingTrade`, not a
-   * locked rule in itself.
+   * §25.7, Phase C8. **LOCKED, non-blocking:** legal for the matching
+   * pending trade's counterparty at any time the match is in a `'turn'`
+   * phase — not only during the proposer's own `'actions'` step, and not
+   * only when the counterparty happens to be the active player. Re-validates
+   * everything (ownership, pledged/development status, both cash amounts
+   * still affordable) before mutating anything — either the whole trade
+   * happens or nothing does. `tradeId` must match the pending offer's
+   * current `id` (a stale reference — the offer changed, was cancelled, or
+   * expired — is rejected, never silently resolves something else).
    */
   | (BaseCommand & { readonly type: 'ACCEPT_TRADE'; readonly tradeId: number })
   /**
-   * §25.7, Phase C8. **PROVISIONAL, not locked** (§12/§17 don't say whether
-   * or when a trade may be withdrawn — see `PendingTrade`): only legal for
-   * `pendingTrade.proposer` or `pendingTrade.counterparty`, with a matching
-   * `tradeId`. This slice allows either party to cancel at any time while
-   * it's pending — the minimum needed for "mutual confirmation" (LOCKED) to
-   * mean the counterparty can actually decline, not a rule the design
-   * itself specifies.
+   * §25.7, Phase C8. **LOCKED, non-blocking:** legal for either the
+   * matching pending trade's proposer or its counterparty, at any time the
+   * match is in a `'turn'` phase, with a matching `tradeId`.
    */
   | (BaseCommand & { readonly type: 'CANCEL_TRADE'; readonly tradeId: number });
 
@@ -542,7 +609,9 @@ export type GameEvent =
    * added to `PlayerState.debt`; `appliedToObligation` is always equal to
    * `amountDrawn` (the draw is capped to what's owed, so there is never a
    * credit-draw overshoot, unlike liquidation/pledge). Emitted at most once
-   * per obligation/crisis.
+   * per crisis — and, since Phase C13's once-per-match usage limit, at most
+   * once per player for the whole match (see `PlayerState.
+   * emergencyCreditUsedThisMatch`).
    */
   | (BaseEvent & {
       readonly type: 'EMERGENCY_CREDIT_DRAWN';
@@ -552,44 +621,66 @@ export type GameEvent =
       readonly appliedToObligation: Credits;
     })
   /**
-   * §25.6 step 5, §25.9, Phase C6. The rescue sequence (cash, liquidation,
-   * pledging, emergency credit) is fully exhausted; `amountRemaining` is
-   * however much of the obligation opened at `tileIndex` (owed to `owedTo`)
-   * goes permanently unpaid — there is nothing left to collect it from.
-   * `debtDischarged` is however much pre-existing `PlayerState.debt` (this
-   * crisis's draw, plus anything carried over from an earlier one) was
-   * wiped to `0`, not transferred to `owedTo` or anyone else.
+   * Restored founding pillar (product decision, v0.2 restoration pass),
+   * §25.6. The voluntary rescue sequence (liquidation, pledging, emergency
+   * credit) is exhausted — or was never engaged with at all — and
+   * `amountRemaining` of the obligation opened at `tileIndex` (owed to
+   * `owedTo`) is recorded as persistent `PlayerState.debt` instead. The
+   * player is never removed from play; their turn continues normally
+   * immediately after. See `closeOrContinueObligation` in internal.ts, the
+   * one place this event is emitted.
    */
   | (BaseEvent & {
-      readonly type: 'PLAYER_BANKRUPT';
+      readonly type: 'DEBT_RECORDED';
       readonly player: PlayerId;
       readonly owedTo: PlayerId;
       readonly tileIndex: TileIndex;
-      readonly amountRemaining: Credits;
-      readonly debtDischarged: Credits;
+      readonly amount: Credits;
     })
-  /** §2, §3, §25.9, Phase C6. Exactly one financially active player remains — the match is over. */
-  | (BaseEvent & { readonly type: 'MATCH_ENDED'; readonly winner: PlayerId })
-  /** §25.8, Phase C7. A sealed-bid auction has opened for `tileIndex` — reused unchanged from packages/engine's existing auction mechanic. */
+  /** Restored founding pillar (product decision, v0.2 restoration pass). Every seat has taken one turn this round — mirrors packages/engine/src/types.ts's ROUND_ENDED. Emitted by `endRound` in turn.ts immediately before either starting the next round or (at `ROUND_COUNT`) ending the match. */
+  | (BaseEvent & { readonly type: 'ROUND_ENDED'; readonly round: number })
+  /**
+   * §25.5 extension — LOCKED, product decision, Phase C-trade. `player` owns
+   * a complete network (`ownsFullNetwork`) at `ROUND_ENDED` and is credited
+   * `amount` — 25% of that network's combined BASE income
+   * (`PASSIVE_NETWORK_YIELD_MULTIPLIER`, passive.ts's `passiveYieldFor`),
+   * independent of list price, development, or the existing +25%
+   * landing-income bonus. Emitted once per fully-owned network per round,
+   * by `applyPassiveNetworkYield` (passive.ts), called from `endRound`
+   * (turn.ts) immediately after `ROUND_ENDED` and before any other
+   * round-start processing (interest and Leverage are not implemented; City
+   * Pulse is, since S27b — see endRound's own ordering comment).
+   */
+  | (BaseEvent & { readonly type: 'PASSIVE_YIELD_PAID'; readonly player: PlayerId; readonly network: NetworkId; readonly amount: Credits })
+  /** S27b — City Pulse: the event that activates at `event.round` has been revealed (exactly one round ahead). */
+  | (BaseEvent & { readonly type: 'CITY_PULSE_TELEGRAPHED'; readonly event: CityPulseEvent })
+  /** S27b — City Pulse: `event` is now active, replacing `replaced` (null for the match's first event). */
+  | (BaseEvent & { readonly type: 'CITY_PULSE_ACTIVATED'; readonly event: CityPulseEvent; readonly replaced: CityPulseEvent | null })
+  /**
+   * Restored founding pillar (product decision, v0.2 restoration pass), §2,
+   * §3. The match has completed its fixed `ROUND_COUNT` rounds.
+   * `ranking` is every seated player's final net worth (`netWorthFor`,
+   * wealth.ts), sorted descending — equal values keep seat order (stable
+   * sort), mirroring packages/engine's own R12 tie-break exactly.
+   * `winner` is `ranking[0].player` — never an elimination outcome.
+   */
+  | (BaseEvent & { readonly type: 'MATCH_ENDED'; readonly winner: PlayerId; readonly ranking: readonly { readonly player: PlayerId; readonly netWorth: Credits }[] })
+  /** §25.8, Phase C7. An auction has opened for `tileIndex`; `minimumBid` is the opening bid (S18b: ascending). */
   | (BaseEvent & { readonly type: 'AUCTION_OPENED'; readonly tileIndex: TileIndex; readonly eligible: readonly PlayerId[]; readonly minimumBid: Credits })
   /**
-   * §25.8, Phase C7. A sealed bid was received — no `amount` here, matching
-   * packages/engine's existing convention of keeping bid amounts out of the
-   * public event stream (revealed together only in `AUCTION_RESOLVED`).
-   * Note: this engine has no player-view/redaction layer of its own yet
-   * (unlike packages/engine's `PlayerView`) — the true amount is still
-   * visible in `GameState.phase.bids` to anyone holding the full state.
+   * §25.8, Phase C7. A bid was accepted — the new high bid. S18b: bids are
+   * public in an ascending auction, so the event carries its `amount`.
    */
-  | (BaseEvent & { readonly type: 'BID_SUBMITTED'; readonly bidder: PlayerId; readonly tileIndex: TileIndex })
+  | (BaseEvent & { readonly type: 'BID_SUBMITTED'; readonly bidder: PlayerId; readonly tileIndex: TileIndex; /** S18b: public — the auction is ascending. */ readonly amount: Credits })
   /** §25.8, Phase C7. An eligible player explicitly declined to bid. */
   | (BaseEvent & { readonly type: 'BID_PASSED'; readonly bidder: PlayerId; readonly tileIndex: TileIndex })
   /**
    * §25.8, Phase C7. `winner`/`winningBid` are `null` when no bids were
    * received — the district simply stays unowned (§25.8: "no bids →
-   * unowned"). `revealedBids` is the full sealed-bid set, now public.
-   * `tieBroken` is `true` when two or more equal top bids were resolved via
-   * the existing tie-break (furthest forward distance to the District Hub,
-   * then lowest seat) — reused unchanged from packages/engine's auction.ts.
+   * unowned"). `revealedBids` is every player's latest bid (public all along
+   * since S18b). `tieBroken` is kept for the event's shape; an ascending
+   * auction cannot tie (each bid must beat the last), so it is always `false`
+   * in practice.
    */
   | (BaseEvent & {
       readonly type: 'AUCTION_RESOLVED';
@@ -643,7 +734,6 @@ export type RuleViolationCode =
   | 'PLEDGE_NOT_ALLOWED'
   | 'RECOVERY_NOT_ALLOWED'
   | 'EMERGENCY_CREDIT_NOT_ALLOWED'
-  | 'BANKRUPTCY_NOT_ALLOWED'
   | 'NOT_ELIGIBLE_TO_BID'
   | 'INVALID_BID'
   | 'TRADE_NOT_ALLOWED'

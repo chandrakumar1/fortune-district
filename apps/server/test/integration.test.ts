@@ -103,11 +103,23 @@ function activeOf(env: Envelope): PlayerId {
   return ph.kind === 'turn' ? ph.activePlayer : '';
 }
 
-/** Legal commands for `id` from that player's own projection (a real client can do exactly this with the engine). */
+/**
+ * Legal commands for `id` from that player's own projection (a real client
+ * can do exactly this with the engine). Also filters out an unaffordable
+ * `SUBMIT_BID` — a genuine, documented engine-v2 quirk (`legalCommands()`'s
+ * `'auction'` branch doesn't check cash; `applyCommand` correctly rejects
+ * it anyway) that `packages/simulator/src/runner-v2.ts`'s own
+ * `safeLegalCommands` works around the same way at its boundary. (S18b:
+ * auction bids are public, so the projected phase is used as-is.)
+ */
 function legalFrom(env: Envelope, id: PlayerId): Command[] {
   const st = env.playerView!.state;
-  const patched = { ...st, rng: { seed: 0, counter: 0 }, auction: st.auction ? { ...st.auction, bids: st.auction.myBid === null ? {} : { [id]: st.auction.myBid } } : null } as unknown as GameState;
-  return [...legalCommands(patched, id)];
+  const phase = st.phase;
+  const patched = { ...st, rng: { seed: 0, counter: 0 }, phase } as unknown as GameState;
+  const legal = legalCommands(patched, id);
+  if (phase.kind !== 'auction') return [...legal];
+  const cash = st.players.find((p) => p.id === id)?.cash ?? 0;
+  return legal.filter((c) => c.type !== 'SUBMIT_BID' || c.amount <= cash);
 }
 
 function stripBy(c: Command): Record<string, unknown> {
@@ -144,6 +156,7 @@ function actor(peers: Peer[]): Peer {
 }
 
 const clockOf = (roomId: string): FakeClock => TestMatchRoom.clocks.get(roomId)!;
+const local = (roomId: string): TestMatchRoom => matchMaker.getLocalRoomById(roomId) as TestMatchRoom;
 
 /** Advance the room's game clock, then wait until every connected peer has received a newer VIEW (or a given count). */
 async function tick(peers: Peer[], roomId: string, ms: number): Promise<void> {
@@ -210,8 +223,8 @@ test('B–D. real join/lobby, ready/start, commands over the wire', async () => 
   const idleViews = views(idle).length;
   assert.equal(await command(act, { type: 'ADVANCE' }), 'accepted');
   await nextView(idle, idleViews - 1);
-  assert.equal(await command(act, { type: 'CLOSE_AUCTION', by: 'host' }), 'HOST_ONLY');
-  assert.equal(await command(act, { type: 'BUY_PROPERTY', tileIndex: 'x' }), 'MALFORMED');
+  assert.equal(await command(act, { type: 'START_MATCH', by: 'host' }), 'HOST_ONLY', 'the only host-only command engine-v2 has at all');
+  assert.equal(await command(act, { type: 'BUY_DISTRICT', tileIndex: 'x' }), 'MALFORMED');
   const rb = rejections(act).length;
   await send(act, 'BOGUS', { anything: 1 });
   await waitFor(() => (rejections(act).length > rb ? true : undefined), 'MALFORMED for unknown type');
@@ -238,7 +251,7 @@ test('B–D. real join/lobby, ready/start, commands over the wire', async () => 
   await b.room.leave(true);
 });
 
-test('E–F. sealed auctions and FakeClock timers through the real transport', async () => {
+test('E–F. S18b open ascending auctions and FakeClock timers through the real transport', async () => {
   const peers = [await join('Maya'), await join('Ravi'), await join('Lee'), await join('Ana')];
   const roomId = peers[0]!.room.roomId;
   await startMatch(peers);
@@ -251,7 +264,7 @@ test('E–F. sealed auctions and FakeClock timers through the real transport', a
     if (env.playerView!.state.phase.kind !== 'turn') break;
     const p = actor(peers);
     const legal = legalFrom(lastView(p)!, p.playerId);
-    const pick = legal.find((c) => c.type === 'ADVANCE') ?? legal.find((c) => c.type === 'DECLINE_PROPERTY') ?? legal.find((c) => c.type === 'END_TURN')!;
+    const pick = legal.find((c) => c.type === 'ADVANCE') ?? legal.find((c) => c.type === 'DECLINE_DISTRICT') ?? legal.find((c) => c.type === 'END_TURN')!;
     const before = peers.map((x) => views(x).length);
     assert.equal(await command(p, stripBy(pick)), 'accepted');
     await Promise.all(peers.map((x, i) => nextView(x, before[i]!)));
@@ -259,46 +272,54 @@ test('E–F. sealed auctions and FakeClock timers through the real transport', a
   const auctionEnv = lastView(peers[0]!)!;
   assert.equal(auctionEnv.playerView!.state.phase.kind, 'auction');
   assert.equal(auctionEnv.deadline!.kind, 'auction');
-  assert.equal(auctionEnv.deadline!.totalMs, 10_000);
-  const eligible = auctionEnv.playerView!.state.auction!.eligible;
+  assert.equal(auctionEnv.deadline!.totalMs, 8_000, 'S18b: 8 s from opening');
+  const auctionPhase = auctionEnv.playerView!.state.phase;
+  const eligible = auctionPhase.kind === 'auction' ? auctionPhase.eligible : [];
 
-  // E. Two bidders submit; every other client sees only its own myBid and no foreign amount since the auction opened.
-  const bidders = eligible.filter((id) => legalFrom(lastView(byId[id]!)!, id).some((c) => c.type === 'SUBMIT_SEALED_BID')).slice(0, 2);
+  // E. Two bidders raise in turn; every client sees the same public bids, the high bid and its holder, and a clock reset to 5 s.
+  const bidders = eligible.filter((id) => legalFrom(lastView(byId[id]!)!, id).some((c) => c.type === 'SUBMIT_BID')).slice(0, 2);
   assert.ok(bidders.length === 2);
   const amounts: Record<PlayerId, number> = {};
+  let high = 0;
   for (const id of bidders) {
-    const bid = legalFrom(lastView(byId[id]!)!, id).find((c) => c.type === 'SUBMIT_SEALED_BID')! as Command & { amount: number };
-    amounts[id] = bid.amount;
+    const bid = legalFrom(lastView(byId[id]!)!, id).find((c) => c.type === 'SUBMIT_BID')! as Command & { amount: number };
+    assert.ok(bid.amount > high, 'each bid offered beats the current high bid');
+    amounts[id] = high = bid.amount;
     const before = peers.map((x) => views(x).length);
     assert.equal(await command(byId[id]!, stripBy(bid)), 'accepted');
     await Promise.all(peers.map((x, i) => nextView(x, before[i]!)));
     for (const p of peers) {
-      const view = lastView(p)!.playerView!;
-      if (view.state.phase.kind !== 'auction') continue;
-      assert.equal(view.state.auction!.myBid, amounts[p.playerId] ?? null, `${p.playerId} sees only its own bid`);
-      assert.ok(!('bids' in view.state.auction!));
-      const openedSeq = [...view.state.eventLog].reverse().find((e) => e.type === 'AUCTION_OPENED')!.seq;
-      const live = JSON.stringify({ auction: view.state.auction, since: view.state.eventLog.filter((e) => e.seq >= openedSeq) });
-      for (const [other, amt] of Object.entries(amounts)) if (other !== p.playerId) assert.ok(!live.includes(`"${other}":${amt}`) && !live.includes(`"amount":${amt}`), `foreign bid of ${other} leaked to ${p.playerId}`);
-      assert.ok(!live.includes('revealedBids'));
+      const env = lastView(p)!;
+      const vp = env.playerView!.state.phase;
+      assert.equal(vp.kind, 'auction');
+      if (vp.kind !== 'auction') continue;
+      assert.deepEqual(vp.bids, amounts, `${p.playerId} sees every live bid`);
+      assert.equal(vp.myBid, amounts[p.playerId] ?? null);
+      assert.equal(env.deadline!.kind, 'auction');
+      assert.equal(env.deadline!.totalMs, 5_000, 'every bid resets the clock to 5 s');
     }
   }
 
-  // F. Auction window expiry → host CLOSE_AUCTION; bids become public only now.
+  // F. Clock expiry: the server submits the host-only CLOSE_AUCTION; the high bidder wins at their bid.
   assert.equal(lastView(peers[0]!)!.playerView!.state.phase.kind, 'auction');
-  await tick(peers, roomId, 10_000);
+  const beforeExpiry = local(roomId).session.commandCount;
+  await tick(peers, roomId, 5_000);
+  const closing = local(roomId).session.record()!.commands.slice(beforeExpiry);
+  assert.deepEqual(closing.map((c) => [c.type, c.by]), [['CLOSE_AUCTION', 'host']]);
   const afterClose = lastView(peers[0]!)!.playerView!.state;
   assert.equal(afterClose.phase.kind, 'turn');
   const resolved = [...afterClose.eventLog].reverse().find((e) => e.type === 'AUCTION_RESOLVED')!;
-  assert.ok(resolved.type === 'AUCTION_RESOLVED' && Object.keys(resolved.revealedBids).length === 2, 'both bids revealed after resolution');
+  assert.ok(resolved.type === 'AUCTION_RESOLVED' && resolved.winner === bidders[1] && resolved.winningBid === high, 'the high bidder wins at their bid');
   assert.equal(lastView(peers[0]!)!.deadline!.kind, 'turn');
 
-  // Turn timeout → TURN_TIMED_OUT for the active player.
+  // Turn timeout → the real active player's own locked-safe-default command (never a host-authored one).
   const eventsBefore = afterClose.eventLog.length;
+  const expectedStepKind = (afterClose.phase as { step?: { kind: string } }).step?.kind;
   await tick(peers, roomId, 20_000);
   const afterTimeout = lastView(peers[0]!)!.playerView!.state.eventLog;
   assert.ok(afterTimeout.length > eventsBefore);
-  assert.ok(afterTimeout.slice(eventsBefore).some((e) => e.type === 'TURN_TIMED_OUT'), 'turn timer produced TURN_TIMED_OUT over the real transport');
+  const expectedType = expectedStepKind === 'buy_or_decline' ? 'DISTRICT_DECLINED' : expectedStepKind === 'actions' ? 'TURN_ENDED' : 'DICE_ROLLED';
+  assert.ok(afterTimeout.slice(eventsBefore).some((e) => e.type === expectedType), `turn timer produced the real player event ${expectedType} over the real transport — engine-v2 has no TURN_TIMED_OUT`);
 
   for (const p of peers) await p.room.leave(true);
 });
@@ -332,7 +353,7 @@ test('G–I. drop/rejoin, private running room, all-player disconnect survival',
   const droppedInbox = dropped.inbox.length;
   // Active player acts; the dropped client receives nothing.
   const legal = legalFrom(lastView(active)!, active.playerId);
-  const pick = legal.find((c) => c.type === 'ADVANCE') ?? legal.find((c) => c.type === 'DECLINE_PROPERTY') ?? legal.find((c) => c.type === 'END_TURN')!;
+  const pick = legal.find((c) => c.type === 'ADVANCE') ?? legal.find((c) => c.type === 'DECLINE_DISTRICT') ?? legal.find((c) => c.type === 'END_TURN')!;
   assert.equal(await command(active, stripBy(pick)), 'accepted');
   await sleep(50);
   assert.equal(dropped.inbox.length, droppedInbox, 'dropped client received nothing while absent');
@@ -396,7 +417,7 @@ test('J–K. finish, replay only when finished, grace disposal disconnects clien
   const record = (replay.payload as { record: ReplayRecord }).record;
   assert.deepEqual(Object.keys(record).sort(), ['commands', 'matchId', 'players', 'seed']);
   const text = JSON.stringify(record);
-  for (const word of ['token', 'presence', 'deadline', 'connected', 'ready', 'NO_BID']) assert.ok(!text.includes(word), `${word} in replay`);
+  for (const word of ['token', 'presence', 'deadline', 'connected', 'ready']) assert.ok(!text.includes(word), `${word} in replay`);
   for (const p of peers) assert.ok(!text.includes(p.token));
   assert.equal(replayRecord(record).finalHash, finalHash, 'replay reproduces the authoritative final hash');
   let s: GameState = createInitialState({ matchId: record.matchId, seed: record.seed, players: record.players });
@@ -436,23 +457,28 @@ test('L. concurrency over real sockets: conflicting commands, simultaneous bids,
     if (st.phase.kind !== 'turn') break;
     const p = actor(peers);
     const legal = legalFrom(lastView(p)!, p.playerId);
-    const pick = legal.find((c) => c.type === 'ADVANCE') ?? legal.find((c) => c.type === 'DECLINE_PROPERTY') ?? legal.find((c) => c.type === 'END_TURN')!;
+    const pick = legal.find((c) => c.type === 'ADVANCE') ?? legal.find((c) => c.type === 'DECLINE_DISTRICT') ?? legal.find((c) => c.type === 'END_TURN')!;
     const before = peers.map((x) => views(x).length);
     assert.equal(await command(p, stripBy(pick)), 'accepted');
     await Promise.all(peers.map((x, i) => nextView(x, before[i]!)));
   }
   assert.equal(lastView(peers[0]!)!.playerView!.state.phase.kind, 'auction');
-  const bidders = peers.filter((p) => legalFrom(lastView(p)!, p.playerId).some((c) => c.type === 'SUBMIT_SEALED_BID'));
+  const bidders = peers.filter((p) => legalFrom(lastView(p)!, p.playerId).some((c) => c.type === 'SUBMIT_BID'));
   assert.ok(bidders.length >= 2);
+  // S18b: both send the same opening bid at once — the first to arrive takes the high bid; the other is now too low and
+  // is refused (it must beat the high bid). Exactly one bid applies, never two at one price.
   const c2 = local.session.commandCount;
+  const rej2 = bidders.map((p) => rejections(p).length);
   for (const p of bidders.slice(0, 2)) {
-    const bid = legalFrom(lastView(p)!, p.playerId).find((c) => c.type === 'SUBMIT_SEALED_BID')!;
+    const bid = legalFrom(lastView(p)!, p.playerId).find((c) => c.type === 'SUBMIT_BID')!;
     p.room.send('COMMAND', { command: stripBy(bid) });
   }
-  await waitFor(() => (local.session.commandCount >= c2 + 2 ? true : undefined), 'both simultaneous bids applied');
+  await waitFor(() => (local.session.commandCount === c2 + 1 && bidders.slice(0, 2).filter((p, i) => rejections(p).length > rej2[i]!).length === 1 ? true : undefined), 'one simultaneous bid applied, the other refused');
+  const refused = bidders.slice(0, 2).find((p, i) => rejections(p).length > rej2[i]!)!;
+  assert.equal(rejections(refused).at(-1)!.code, 'INVALID_BID');
   const log = local.session.eventLog();
   const openedSeq = [...log].reverse().find((e) => e.type === 'AUCTION_OPENED')!.seq;
-  assert.equal(log.filter((e) => e.type === 'BID_RECEIVED' && e.seq > openedSeq).length, 2);
+  assert.equal(log.filter((e) => e.type === 'BID_SUBMITTED' && e.seq > openedSeq).length, 1);
 
   // Rejoin-token race: drop one player, then two clients race the same token — exactly one wins.
   const victim = peers.find((p) => p !== actor(peers))!;

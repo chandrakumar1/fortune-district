@@ -23,6 +23,20 @@ export const DIE_SIDES = 6;
 export const STARTING_CASH = 1500;
 
 // ---------------------------------------------------------------------------
+// Restored founding pillars (product decision, v0.2 restoration pass):
+// fixed 12-round match, no elimination, 25% payment cap — LOCKED, not
+// PROPOSED/simulation-candidate numbers like the rest of this file. Any
+// future change requires explicit design-owner sign-off, per the same
+// product decision that restored them.
+// ---------------------------------------------------------------------------
+
+/** LOCKED. The match is exactly this many rounds — restored from v0.1 (packages/engine/src/constants.ts's own ROUND_COUNT), not a v0.2 invention. One round = one lap of turns through every seated player. */
+export const ROUND_COUNT = 12;
+
+/** LOCKED. A landing payment may take at most this fraction of the payer's current cash in one immediate payment — restored from v0.1's PAYMENT_CAP_NUMERATOR/DENOMINATOR (packages/engine/src/constants.ts). Any shortfall becomes persistent debt (turn.ts) rather than opening a path toward elimination. */
+export const PAYMENT_CAP_MULTIPLIER: Fraction = { numerator: 1, denominator: 4 };
+
+// ---------------------------------------------------------------------------
 // Property tiers (§25.1 — LOCKED mechanic: one Entry/Growth/Premium per
 // network; PROPOSED numbers)
 // ---------------------------------------------------------------------------
@@ -94,11 +108,72 @@ export const EMERGENCY_CREDIT_OWED = 550;
 export const EMERGENCY_CREDIT_COST_MULTIPLIER: Fraction = { numerator: 11, denominator: 10 };
 
 // ---------------------------------------------------------------------------
-// Auctions (§25.8, §11 — Phase C7). §25.2's "exact bidding rules... remain
-// deferred WHERE NOT ALREADY DEFINED BY THE EXISTING auction phase" keeps
-// packages/engine's existing sealed-bid numbers in force here, unchanged —
-// this is a reused value, not a new v0.2 proposal.
+// Auctions (§25.8, §11 — Phase C7; ascending since S18b). The opening-bid
+// ratio below is the owner's S18c number; the auction clock (8 s, reset to
+// 5 s by each bid) lives in the server, since this engine has no wall clock.
 // ---------------------------------------------------------------------------
 
-/** PROPOSED/TEMPORARY — minimum legal auction bid, as a fraction of the district's fixed tier price (§25.8). Matches packages/engine/src/constants.ts's AUCTION_MIN_BID_NUMERATOR/DENOMINATOR (1/2) exactly — reused, not re-decided. */
+/**
+ * The OPENING bid of an ascending auction, as a fraction of the district's fixed tier price (§25.8). S18c (owner
+ * decision): 1/2. S18b had raised it to 3/4; measured over 1,000 matches, the higher opening priced bidders out
+ * before bidding started (more zero-bid auctions, more districts left unowned).
+ */
 export const AUCTION_MIN_BID_MULTIPLIER: Fraction = { numerator: 1, denominator: 2 };
+
+// ---------------------------------------------------------------------------
+// Trading (§25.7 — LOCKED human-facing bounded trade design, product
+// decision): each side is at most one district, optionally with a fixed cash
+// tier alongside it (S13b), or a fixed cash tier alone. No bundles, no
+// arbitrary cash.
+// ---------------------------------------------------------------------------
+
+/**
+ * LOCKED. The only non-zero cash amounts either side of a trade may use —
+ * alone, or alongside a district (S13b)
+ * (docs/GAME_DESIGN_V0.2.md §25.7 trade-tier table — product decision,
+ * Stage 5 contract reconciliation). Deliberately NOT derived from
+ * `TIER_PRICE` above: the Entry/Growth trade tiers happen to equal the
+ * matching district list price (₡125/₡250), but the top trade tier is its
+ * own independently-locked value (₡400) — distinct from the Premium
+ * district list price (₡375, `TIER_PRICE.premium`, unchanged). The two
+ * scales coincide at the bottom two tiers and diverge at the top one; do
+ * not reintroduce the `TIER_PRICE`-derived form, and do not change
+ * `TIER_PRICE.premium` to "fix" this — district list pricing and the trade
+ * cash-tier contract are two independently-locked numbers that happen to
+ * partially overlap. A ₡0 side is handled separately (it means "one
+ * district, no cash," not "cash tier ₡0") — see `validateTradeOffer` in
+ * trade.ts.
+ */
+export const TRADE_CASH_TIERS: readonly number[] = [125, 250, 400];
+
+// ---------------------------------------------------------------------------
+// Passive network yield (§25.5 extension — LOCKED, product decision): a
+// completed network pays its owner a flat credit at ROUND_ENDED, based on
+// the network's combined BASE income — independent of the existing +25%
+// landing-income bonus (NETWORK_BONUS_MULTIPLIER above), list price, and
+// development level.
+// ---------------------------------------------------------------------------
+
+/** LOCKED. 25% of a completed network's combined BASE income (§25.1 TIER_BASE_INCOME — currently 20+40+65=125 for every network), floored — see passive.ts's `passiveYieldFor`. Not list price, not developed/current income, not a flat amount unrelated to the three base incomes. */
+export const PASSIVE_NETWORK_YIELD_MULTIPLIER: Fraction = { numerator: 1, denominator: 4 };
+
+// ---------------------------------------------------------------------------
+// City Pulse / Economic Events (head of §25 — LOCKED; S27b, owner-approved engine change)
+// ---------------------------------------------------------------------------
+
+/** LOCKED. The three rounds at which a City Pulse event becomes active. */
+export const CITY_PULSE_ROUNDS: readonly number[] = [4, 7, 10];
+/** LOCKED. Each event is revealed (telegraphed) this many rounds before it activates. */
+export const CITY_PULSE_TELEGRAPH_LEAD_ROUNDS = 1;
+/** LOCKED. The boosted network's landing income multiplier: ×1.5. */
+export const PULSE_BOOST: Fraction = { numerator: 3, denominator: 2 };
+/** LOCKED. The suppressed network's landing income multiplier: ×0.6. */
+export const PULSE_SUPPRESS: Fraction = { numerator: 3, denominator: 5 };
+/**
+ * S27b: City Pulse draws from the match's own seeded generator (rng.ts `rawDraw(seed, counter)`), but from a RESERVED
+ * counter range far above anything the dice or the seat shuffle reach — so the main counter (`GameState.rng.counter`)
+ * is never advanced by a Pulse draw and every dice sequence is unchanged. Event k (0, 1, 2) draws from
+ * `PULSE_RNG_COUNTER_BASE + k × PULSE_RNG_COUNTER_STRIDE` onward.
+ */
+export const PULSE_RNG_COUNTER_BASE = 0x4000_0000;
+export const PULSE_RNG_COUNTER_STRIDE = 0x100;

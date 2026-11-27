@@ -20,11 +20,13 @@ import {
   NETWORK_BONUS_MULTIPLIER,
   PLEDGE_RECOVERY_MULTIPLIER,
   PLEDGE_VALUE_MULTIPLIER,
+  PULSE_BOOST,
+  PULSE_SUPPRESS,
   UNIT_FRACTION,
 } from './constants.ts';
-import type { DevelopmentLevel } from './constants.ts';
+import type { DevelopmentLevel, Fraction } from './constants.ts';
 import { fraction } from './money.ts';
-import type { Board, Credits, DistrictTile, GameEvent, GameState, NetworkId, PendingTrade, Phase, PlayerId, RngState, TileIndex } from './types.ts';
+import type { Board, CityPulseState, Command, Credits, DistrictTile, GameEvent, GameState, NetworkId, PendingTrade, Phase, PlayerId, RngState, TileIndex } from './types.ts';
 
 // ---------------------------------------------------------------------------
 // Draft (mutable working copy)
@@ -36,16 +38,19 @@ export interface MutablePlayer {
   displayName: string;
   cash: Credits;
   position: TileIndex;
-  /** PROPOSED/TEMPORARY foundational state (Phase C1) — see types.ts's PlayerState.active. */
-  active: boolean;
-  /** PROPOSED/TEMPORARY foundational state (Phase C1) — see types.ts's PlayerState.debt. */
+  /** See types.ts's PlayerState.debt. */
   debt: Credits;
+  /** See types.ts's PlayerState.emergencyCreditUsedThisMatch. */
+  emergencyCreditUsedThisMatch: boolean;
 }
 
 export interface Draft {
   matchId: string;
   config: GameState['config'];
   rng: RngState;
+  /** Restored founding pillar (product decision, v0.2 restoration pass) — see types.ts's GameState.round. */
+  round: number;
+  turnInRound: number;
   phase: Phase;
   board: Board;
   players: MutablePlayer[];
@@ -54,8 +59,10 @@ export interface Draft {
   developmentSpend: Record<TileIndex, Credits>;
   /** PROPOSED/TEMPORARY foundational state (Phase C1) — see types.ts's GameState.pledged. */
   pledged: Record<TileIndex, boolean>;
-  /** §25.7, Phase C8 — see types.ts's GameState.pendingTrade. */
-  pendingTrade: PendingTrade | null;
+  /** §25.7, Phase C8 — see types.ts's GameState.pendingTrades. */
+  pendingTrades: Record<PlayerId, PendingTrade>;
+  /** S27b — see types.ts's GameState.cityPulse (immutable values; replaced wholesale). */
+  cityPulse: CityPulseState;
   eventLog: GameEvent[];
   nextSeq: number;
   /** Events produced by the current applyCommand call. */
@@ -67,6 +74,8 @@ export function toDraft(state: GameState): Draft {
     matchId: state.matchId,
     config: state.config,
     rng: state.rng,
+    round: state.round,
+    turnInRound: state.turnInRound,
     phase: state.phase,
     board: state.board,
     players: state.players.map((p) => ({ ...p })),
@@ -74,7 +83,8 @@ export function toDraft(state: GameState): Draft {
     development: { ...state.development },
     developmentSpend: { ...state.developmentSpend },
     pledged: { ...state.pledged },
-    pendingTrade: state.pendingTrade,
+    pendingTrades: { ...state.pendingTrades },
+    cityPulse: state.cityPulse,
     eventLog: state.eventLog.slice(),
     nextSeq: state.nextSeq,
     newEvents: [],
@@ -87,6 +97,8 @@ export function fromDraft(d: Draft): GameState {
     matchId: d.matchId,
     config: d.config,
     rng: d.rng,
+    round: d.round,
+    turnInRound: d.turnInRound,
     phase: d.phase,
     board: d.board,
     players: d.players,
@@ -94,7 +106,8 @@ export function fromDraft(d: Draft): GameState {
     development: d.development,
     developmentSpend: d.developmentSpend,
     pledged: d.pledged,
-    pendingTrade: d.pendingTrade,
+    pendingTrades: d.pendingTrades,
+    cityPulse: d.cityPulse,
     eventLog: d.eventLog,
     nextSeq: d.nextSeq,
   };
@@ -135,15 +148,27 @@ export function ownsFullNetwork(s: Pick<GameState, 'ownership' | 'pledged'>, own
 }
 
 /**
+ * S27b — the City Pulse `EventModifier` for a district in `network` (head of §25, LOCKED): ×3/2 if the active event
+ * boosts it, ×3/5 if it suppresses it, else 1. No active event (before round 4, or no City Pulse state at all) → 1.
+ */
+export function pulseModifierFor(cityPulse: CityPulseState | undefined, network: NetworkId): Fraction {
+  const active = cityPulse?.active ?? null;
+  if (active?.boosted === network) return PULSE_BOOST;
+  if (active?.suppressed === network) return PULSE_SUPPRESS;
+  return UNIT_FRACTION;
+}
+
+/**
  * §25.3: floor( BaseIncome × DevelopmentMultiplier × NetworkBonusMultiplier ×
- * EventModifier ). EventModifier is always 1 in this slice (no economic
- * events yet, OQ-15) — folded in as the unit fraction so the formula's shape
- * already has a place for it later. No cap.
+ * EventModifier ). S27b: EventModifier is City Pulse's (`pulseModifierFor`), joining the one round-down at the end.
+ * No cap here — `resolveLanding` (turn.ts) applies the 25% payment cap to this amount, then the rescue sequence, so
+ * City Pulse lands BEFORE both (head of §25, point 8). `cityPulse` is optional so partial-state callers still work
+ * (absent → no event). A pledged district earns 0 whatever the event (point 10).
  *
  * §25.6 (Phase C1 extension): a pledged district produces no income at all,
  * regardless of development or network status.
  */
-export function incomeFor(s: Pick<GameState, 'board' | 'ownership' | 'development' | 'pledged'>, tileIndex: TileIndex): Credits {
+export function incomeFor(s: Pick<GameState, 'board' | 'ownership' | 'development' | 'pledged'> & { readonly cityPulse?: CityPulseState }, tileIndex: TileIndex): Credits {
   const tile = districtAt(s.board, tileIndex);
   const owner = s.ownership[tileIndex];
   if (owner === undefined) return 0;
@@ -151,7 +176,7 @@ export function incomeFor(s: Pick<GameState, 'board' | 'ownership' | 'developmen
   const level = s.development[tileIndex] ?? 0;
   const dev = DEVELOPMENT_INCOME_MULTIPLIER[level];
   const net = ownsFullNetwork(s, owner, tile.network) ? NETWORK_BONUS_MULTIPLIER : UNIT_FRACTION;
-  const event = UNIT_FRACTION; // EventModifier = 1 for this slice.
+  const event = pulseModifierFor(s.cityPulse, tile.network); // S27b: City Pulse's EventModifier
   return fraction(tile.baseIncome, dev.numerator * net.numerator * event.numerator, dev.denominator * net.denominator * event.denominator);
 }
 
@@ -238,15 +263,116 @@ export function emergencyCreditDebtFor(amountDrawn: Credits): Credits {
 }
 
 // ---------------------------------------------------------------------------
+// Financial rescue sequence (§25.6) — restored founding pillars (product
+// decision, v0.2 restoration pass): no terminal "player is out" step.
+// Shared by turn.ts (where an obligation opens) and engine.ts (each
+// voluntary rescue-step command), so there is exactly one definition of
+// "what rescue options remain" and "what happens once none do."
+// ---------------------------------------------------------------------------
+
+/**
+ * Every currently-legal LIQUIDATE_DEVELOPMENT / PLEDGE_DISTRICT command for
+ * `payer` — the same district scan `legalCommands` needs for its strict
+ * rescue-order listing (§25.6: liquidate → pledge → credit → persistent
+ * debt), and that DRAW_EMERGENCY_CREDIT's own validation needs to confirm
+ * both are genuinely exhausted before credit is offered. Takes a
+ * Draft-or-GameState-shaped pick so callers can use it both before building
+ * a Draft (engine.ts's pre-mutation checks) and after mutating one
+ * (closeOrContinueObligation below, re-checking post-mutation) without a cast.
+ */
+export function rescueDistrictOptions(
+  state: Pick<GameState, 'board' | 'ownership' | 'development' | 'pledged'>,
+  payer: PlayerId,
+): { liquidations: Extract<Command, { type: 'LIQUIDATE_DEVELOPMENT' }>[]; pledges: Extract<Command, { type: 'PLEDGE_DISTRICT' }>[] } {
+  const liquidations: Extract<Command, { type: 'LIQUIDATE_DEVELOPMENT' }>[] = [];
+  const pledges: Extract<Command, { type: 'PLEDGE_DISTRICT' }>[] = [];
+  for (const tile of state.board) {
+    if (tile.kind !== 'district' || state.ownership[tile.index] !== payer) continue;
+    const level = (state.development[tile.index] ?? 0) as DevelopmentLevel;
+    if (level > 0) liquidations.push({ type: 'LIQUIDATE_DEVELOPMENT', by: payer, tileIndex: tile.index });
+    if (!state.pledged[tile.index]) pledges.push({ type: 'PLEDGE_DISTRICT', by: payer, tileIndex: tile.index });
+  }
+  return { liquidations, pledges };
+}
+
+/**
+ * Refunds `refund` ₡ to the payer's cash, then immediately re-applies as
+ * much of it as possible toward the outstanding obligation — mirrors §25.6
+ * step 1 ("cash") being re-checked after every rescue step, whichever step
+ * produced the refund. Any amount beyond what's still owed stays as the
+ * payer's ordinary free cash. Shared by LIQUIDATE_DEVELOPMENT and
+ * PLEDGE_DISTRICT (which is itself made of a variable number of these
+ * steps: zero or more auto-liquidations, then the pledge proceeds).
+ */
+export function applyRescueCash(payerMut: MutablePlayer, owedToMut: MutablePlayer, refund: Credits, amountRemaining: Credits): { applied: Credits; remaining: Credits } {
+  payerMut.cash += refund;
+  const applied = Math.min(payerMut.cash, amountRemaining);
+  payerMut.cash -= applied;
+  owedToMut.cash += applied;
+  return { applied, remaining: amountRemaining - applied };
+}
+
+/**
+ * The one place an obligation's phase is decided, every time it might
+ * change: right when it opens (turn.ts's `resolveLanding`) and after every
+ * voluntary rescue-step command (engine.ts's `obligationCommand` /
+ * `pledgeCommand` / `emergencyCreditCommand`). Restored founding pillars
+ * (product decision, v0.2 restoration pass): there is no mandatory terminal
+ * step. Three outcomes, checked in order:
+ *
+ * 1. `amountRemaining <= 0` — fully covered by cash/rescue proceeds; emits
+ *    `OBLIGATION_SETTLED` (unchanged from the prior v0.2 slice).
+ * 2. A rescue option still exists (a legal liquidation/pledge, or emergency
+ *    credit not yet used this match) — the phase stays `'obligation'`,
+ *    waiting for the payer's choice, exactly as before.
+ * 3. No rescue option remains — the shortfall becomes persistent
+ *    `PlayerState.debt` automatically, `DEBT_RECORDED` is emitted, and the
+ *    obligation closes. Never a player command, never an elimination path:
+ *    there is nothing left to decide once every voluntary option is gone.
+ *
+ * Either way the obligation always resolves atomically, in the same
+ * applyCommand call that triggered this check — never left open across a
+ * command boundary with nothing legal to do about it.
+ */
+export function closeOrContinueObligation(d: Draft, payer: PlayerId, owedTo: PlayerId, originTileIndex: TileIndex, amountRemaining: Credits, emergencyCreditUsed: boolean): void {
+  if (amountRemaining <= 0) {
+    emit(d, { type: 'OBLIGATION_SETTLED', payer, owedTo, tileIndex: originTileIndex });
+    d.phase = { kind: 'turn', activePlayer: payer, step: { kind: 'actions', developmentsThisTurn: 0 } };
+    return;
+  }
+
+  const { liquidations, pledges } = rescueDistrictOptions(d, payer);
+  if (liquidations.length > 0 || pledges.length > 0 || !emergencyCreditUsed) {
+    d.phase = { kind: 'obligation', payer, owedTo, tileIndex: originTileIndex, amountRemaining, emergencyCreditUsed };
+    return;
+  }
+
+  recordShortfallAsDebt(d, payer, owedTo, originTileIndex, amountRemaining);
+}
+
+/**
+ * Outcome 3 of `closeOrContinueObligation` (above): the unpaid remainder becomes persistent `PlayerState.debt`,
+ * `DEBT_RECORDED` and `OBLIGATION_SETTLED` are emitted, and play continues at the payer's own action step. No
+ * liquidation, pledge, credit, purchase or trade — the shortfall is simply left unpaid. Also the whole effect of
+ * the host-only `LAPSE_OBLIGATION` command (engine.ts), which the server submits when an ABSENT payer's obligation
+ * window expires (S9b; the locked Timeout Policy covers the four rescue steps only, not leaving a shortfall unpaid).
+ */
+export function recordShortfallAsDebt(d: Draft, payer: PlayerId, owedTo: PlayerId, originTileIndex: TileIndex, amountRemaining: Credits): void {
+  const payerMut = playerOf(d, payer);
+  payerMut.debt += amountRemaining;
+  emit(d, { type: 'DEBT_RECORDED', player: payer, owedTo, tileIndex: originTileIndex, amount: amountRemaining });
+  emit(d, { type: 'OBLIGATION_SETTLED', payer, owedTo, tileIndex: originTileIndex });
+  d.phase = { kind: 'turn', activePlayer: payer, step: { kind: 'actions', developmentsThisTurn: 0 } };
+}
+
+// ---------------------------------------------------------------------------
 // Auctions (§25.8, §11, Phase C7)
 // ---------------------------------------------------------------------------
 
 /**
- * ₡ minimum legal auction bid: half the district's FIXED tier price (§25.8)
- * — reused unchanged from packages/engine's existing auction mechanism, not
- * a new v0.2 number (§25.2: bidding rules "remain deferred where not
- * already defined by the existing auction phase"). Uses
- * AUCTION_MIN_BID_MULTIPLIER — the one place that constant is read.
+ * ₡ opening bid of an ascending auction: 75% of the district's FIXED tier
+ * price (§25.8, S18b — it was half, under the superseded sealed-bid rule).
+ * Uses AUCTION_MIN_BID_MULTIPLIER — the one place that constant is read.
  */
 export function minimumBidFor(price: Credits): Credits {
   return fraction(price, AUCTION_MIN_BID_MULTIPLIER.numerator, AUCTION_MIN_BID_MULTIPLIER.denominator);

@@ -89,3 +89,8 @@ export class FakeClock implements Clock {
     this.#now = target;
   }
 }
+
+/** S32: a clock reading (epoch milliseconds) as an ISO-8601 timestamp — kept here with every other wall-clock use. */
+export function isoTime(ms: number): string {
+  return new Date(ms).toISOString();
+}

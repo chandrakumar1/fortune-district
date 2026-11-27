@@ -16,6 +16,6 @@
     "syntax-check": "for f in src/*.ts; do node --check \"$f\" || exit 1; done"
   },
   "dependencies": {
-    "@fortune-district/engine": "0.1.0"
+    "@fortune-district/engine-v2": "0.1.0"
   }
 }

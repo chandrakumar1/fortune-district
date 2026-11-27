@@ -4,9 +4,14 @@
  * module is the only thing that starts listening.
  */
 
+import { readServerConfig } from './config.ts';
 import { boundPort, createMatchServer, MATCH_ROOM_NAME } from './server.ts';
 
-const port = Number(process.env['PORT'] ?? 2567);
-const server = createMatchServer();
-await server.listen(port);
-console.log(`fortune-district server listening on :${boundPort(server) ?? port} (room type "${MATCH_ROOM_NAME}")`);
+// S31: PORT, NODE_ENV and ALLOWED_ORIGINS from the environment (config.ts); a production start without
+// ALLOWED_ORIGINS fails here, before anything listens.
+const config = readServerConfig();
+const server = createMatchServer({ config });
+await server.listen(config.port);
+console.log(
+  `fortune-district server listening on :${boundPort(server) ?? config.port} (room type "${MATCH_ROOM_NAME}", ${config.production ? `production, origins: ${config.allowedOrigins.join(', ')}` : 'development: localhost origins allowed'})`,
+);

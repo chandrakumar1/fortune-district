@@ -145,8 +145,8 @@ test('adapter: client messages are forwarded to MatchSession; REJECTED reaches o
   assert.equal((lastOf(idle, 'REJECTED')!.message as { code: string }).code, 'NOT_YOUR_TURN');
   assert.equal(actor.outbox.length, before[clients.indexOf(actor)], 'the other client received nothing');
   assert.equal(idle.outbox.length - before[clients.indexOf(idle)]!, 1);
-  // Host-only and malformed messages via the adapter.
-  r.handleClientMessage(actor, 'COMMAND', { command: { type: 'CLOSE_AUCTION', by: 'host' } });
+  // Host-only and malformed messages via the adapter. START_MATCH is the only host-only command engine-v2 has at all.
+  r.handleClientMessage(actor, 'COMMAND', { command: { type: 'START_MATCH', by: 'host' } });
   assert.equal((lastOf(actor, 'REJECTED')!.message as { code: string }).code, 'HOST_ONLY');
   r.handleClientMessage(actor, 'BOGUS', { anything: 1 });
   assert.equal((lastOf(actor, 'REJECTED')!.message as { code: string }).code, 'MALFORMED');
@@ -157,57 +157,62 @@ test('adapter: client messages are forwarded to MatchSession; REJECTED reaches o
   assert.equal(r.session.commandCount, 2, 'START_MATCH + ADVANCE');
 });
 
-test('adapter: sealed bids — a client never receives another player\'s bid; each VIEW equals projectForClient for that recipient', () => {
+test('adapter: S18b open bids — after every bid each client sees the same live bids, the new high bid and its holder; the next bid offered must beat it; each VIEW equals projectForClient for that recipient', () => {
   const r = room(77);
   const clients = seatAll(r, ['Maya', 'Ravi', 'Lee', 'Ana']);
   startMatch(r, clients);
   const byId: Record<PlayerId, FakeClient> = { p1: clients[0]!, p2: clients[1]!, p3: clients[2]!, p4: clients[3]! };
-  // A counting reducer is not available through the adapter; recover the authoritative state via the session's own hash and projections:
-  // we drive with legal commands read from each recipient's projection (a real client can do no more).
+  // A counting reducer is not available through the adapter; we drive with legal commands read from each recipient's
+  // projection (a real client can do no more) and check every recipient's view after each bid.
   let checked = 0;
-  const myBids: Record<PlayerId, number | null> = { p1: null, p2: null, p3: null, p4: null };
   for (let i = 0; i < 3000 && r.session.roomPhase === 'playing'; i++) {
     const env = envelope(clients[0]!);
     const st = env.playerView!.state;
-    if (st.phase.kind === 'auction' && st.auction) {
-      // Bid one at a time using each bidder's own projection; after each bid, verify nobody sees anyone else's amount.
-      const pending = st.auction.eligible.find((id) => {
-        const mine = envelope(byId[id]!).playerView!.state.auction;
-        return mine !== null && mine.myBid === null && legalFor(byId[id]!, id).some((c) => c.type === 'SUBMIT_SEALED_BID');
+    if (st.phase.kind === 'auction') {
+      // Each player who has not bid in this auction yet raises once, one at a time, from its own projection.
+      const eligible = st.phase.eligible;
+      const pending = eligible.find((id) => {
+        const mine = envelope(byId[id]!).playerView!.state.phase;
+        return mine.kind === 'auction' && mine.myBid === null && legalFor(byId[id]!, id).some((c) => c.type === 'SUBMIT_BID');
       });
       if (!pending) {
-        r.fake.advance(10_000);
-        for (const id of Object.keys(myBids)) myBids[id] = null;
+        r.fake.advance(8_000); // the auction clock runs out: the server closes it
         continue;
       }
-      const bid = legalFor(byId[pending]!, pending).find((c) => c.type === 'SUBMIT_SEALED_BID')!;
+      const bid = legalFor(byId[pending]!, pending).find((c) => c.type === 'SUBMIT_BID')!;
       const amount = (bid as { amount: number }).amount;
       r.handleClientMessage(byId[pending]!, 'COMMAND', { command: strip(bid) });
       const after = envelope(byId[pending]!).playerView!.state;
-      if (after.phase.kind === 'auction' && after.auction) {
-        myBids[pending] = amount;
-        for (const id of after.auction.eligible) {
-          if (id === pending) continue;
+      if (after.phase.kind === 'auction') {
+        for (const id of after.phase.eligible) {
           const other: Envelope['playerView'] = envelope(byId[id]!).playerView;
           assert.ok(other);
-          assert.equal(other.state.auction!.myBid, myBids[id], `${id} sees only its own bid (not ${pending}'s)`);
-          assert.ok(!('bids' in other.state.auction!));
-          const openedSeq = [...other.state.eventLog].reverse().find((e) => e.type === 'AUCTION_OPENED')!.seq;
-          const live = JSON.stringify({ auction: other.state.auction, since: other.state.eventLog.filter((e: { seq: number }) => e.seq >= openedSeq) });
-          assert.ok(!live.includes(`"${pending}":${amount}`) && !live.includes(`"amount":${amount}`), `foreign bid leaked to ${id}`);
+          if (other.state.phase.kind !== 'auction') continue;
+          const phase = other.state.phase;
+          assert.deepEqual(phase.bids, after.phase.bids, `${id} sees the same live bids`);
+          assert.equal(phase.bids[pending], amount, `${id} sees ${pending}'s bid`);
+          assert.equal(Math.max(...Object.values(phase.bids)), amount, 'the new bid is the high bid');
+          assert.equal(phase.myBid, phase.bids[id] ?? null);
+          const next = legalFor(byId[id]!, id).find((c) => c.type === 'SUBMIT_BID');
+          if (id === pending) assert.equal(next, undefined, 'the high bidder is not offered a bid');
+          else if (next) assert.ok((next as { amount: number }).amount > amount, 'the next bid offered beats the high bid');
           checked++;
         }
       }
       continue;
     }
+    if (st.phase.kind === 'obligation') {
+      const payer = st.phase.payer;
+      r.handleClientMessage(byId[payer]!, 'COMMAND', { command: strip(legalFor(byId[payer]!, payer)[0]!) });
+      continue;
+    }
     if (st.phase.kind !== 'turn') break;
-    for (const id of Object.keys(myBids)) myBids[id] = null;
     const p = st.phase.activePlayer;
     const legal = legalFor(byId[p]!, p);
-    const pick = legal.find((c) => c.type === 'ADVANCE') ?? legal.find((c) => c.type === 'DECLINE_PROPERTY') ?? legal.find((c) => c.type === 'END_TURN')!;
+    const pick = legal.find((c) => c.type === 'ADVANCE') ?? legal.find((c) => c.type === 'DECLINE_DISTRICT') ?? legal.find((c) => c.type === 'END_TURN')!;
     r.handleClientMessage(byId[p]!, 'COMMAND', { command: strip(pick) });
   }
-  assert.ok(checked > 20, `foreign-bid checks performed: ${checked}`);
+  assert.ok(checked > 20, `open-bid checks performed: ${checked}`);
   assert.equal(r.session.roomPhase, 'finished');
   // Cross-check: the last VIEW of every client is exactly the engine projection of the final state (replay-recovered).
   const rec = r.session.record()!;
@@ -291,12 +296,25 @@ function strip(c: Command): Omit<Command, 'by'> {
   return rest as Omit<Command, 'by'>;
 }
 
-/** Legal commands for a player, computed from that player's own projection — but the engine needs a GameState; use the session record instead. */
+/**
+ * Legal commands for a player, computed from that player's own projection —
+ * but the engine needs a GameState; reconstruct a patched one. The
+ * projection lacks `rng` (stripped at the protocol boundary); legality never
+ * depends on it, so a patched state suffices. (S18b: auction bids are public,
+ * so the projected phase already carries the full `bids` map.)
+ * Also filters out an unaffordable `SUBMIT_BID` — see harness.ts's own
+ * `legalFor` for why this genuine, documented engine-v2 quirk needs a
+ * manual filter here too (the simulator's `runner-v2.ts` applies the same
+ * one at its own boundary).
+ */
 function legalFor(cl: FakeClient, id: PlayerId): Command[] {
   const st = envelope(cl).playerView!.state;
-  // The projection lacks rng/bids; legality never depends on either for a player's own commands, so a patched state suffices.
-  const patched = { ...st, rng: { seed: 0, counter: 0 }, auction: st.auction ? { ...st.auction, bids: st.auction.myBid === null ? {} : { [id]: st.auction.myBid } } : null } as unknown as GameState;
-  return [...legalCommands(patched, id)];
+  const phase = st.phase;
+  const patched = { ...st, rng: { seed: 0, counter: 0 }, phase } as unknown as GameState;
+  const legal = legalCommands(patched, id);
+  if (phase.kind !== 'auction') return [...legal];
+  const cash = st.players.find((p) => p.id === id)?.cash ?? 0;
+  return legal.filter((c) => c.type !== 'SUBMIT_BID' || c.amount <= cash);
 }
 
 test('adapter (C-2): START makes the room private and non-auto-disposing without locking; GET_REPLAY is refused until finished; error codes are application-level', () => {

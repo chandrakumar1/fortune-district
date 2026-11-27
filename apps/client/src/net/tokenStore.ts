@@ -34,11 +34,19 @@ export function createMemoryTokenStore(): TokenStore {
  * than throwing — the rejoin token is a convenience, not a requirement.
  */
 export function createSessionStorageTokenStore(key: string = DEFAULT_KEY): TokenStore {
-  const storage = typeof sessionStorage !== 'undefined' ? sessionStorage : null;
+  // S29: reading `window.sessionStorage` itself throws (SecurityError) when storage is blocked — fall back to memory.
+  let storage: Storage | null = null;
+  try {
+    storage = typeof sessionStorage !== 'undefined' ? sessionStorage : null;
+    storage?.getItem(key);
+  } catch {
+    storage = null;
+  }
   if (!storage) return createMemoryTokenStore();
+  const store = storage;
   return {
-    get: () => storage.getItem(key),
-    set: (token: string) => storage.setItem(key, token),
-    clear: () => storage.removeItem(key),
+    get: () => store.getItem(key),
+    set: (token: string) => store.setItem(key, token),
+    clear: () => store.removeItem(key),
   };
 }

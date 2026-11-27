@@ -6,7 +6,8 @@
   "license": "UNLICENSED",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./v2": "./src/v2.ts"
   },
   "bin": {
     "fd-sim": "./src/cli.ts"
@@ -19,6 +20,7 @@
     "syntax-check": "for f in src/*.ts test/*.ts; do node --check \"$f\" || exit 1; done"
   },
   "dependencies": {
-    "@fortune-district/engine": "0.1.0"
+    "@fortune-district/engine": "0.1.0",
+    "@fortune-district/engine-v2": "0.1.0"
   }
 }

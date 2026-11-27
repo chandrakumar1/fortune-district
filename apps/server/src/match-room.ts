@@ -11,28 +11,90 @@
  * Timers live in MatchSession's injected Clock, not in Colyseus.
  */
 
-import { ErrorCode, Room, ServerError } from '@colyseus/core';
-import type { Client } from '@colyseus/core';
+import { ErrorCode, Room, ServerError, matchMaker } from '@colyseus/core';
+import type { AuthContext, Client } from '@colyseus/core';
 
 import { RealClock } from './clock.ts';
 import type { Clock } from './clock.ts';
 import type { PlayerId } from './engine.ts';
-import { MatchSession } from './match-session.ts';
-import type { RejectedMessage, ServerMessage, WelcomeMessage } from './protocol.ts';
+import { MatchSession, REMATCH_JOIN_MS } from './match-session.ts';
+import type { RematchPlan } from './match-session.ts';
+import { newRematchCredential } from './session.ts';
+import { isOriginAllowed, readServerConfig } from './config.ts';
+import type { ServerConfig } from './config.ts';
+import { RoomCreationLimiter } from './limits.ts';
+import { MatchMetrics } from './metrics.ts';
 
-/** Room creation options. `seed` is honoured only outside production (D5). */
+/**
+ * S31: the process's deployment configuration and room-creation limiter, set by createMatchServer (server.ts).
+ * Rooms constructed directly (adapter tests) fall back to a development configuration.
+ */
+let roomConfig: ServerConfig | null = null;
+let roomLimiter = new RoomCreationLimiter();
+/** S32: the playtest counters (metrics.ts) — anonymous counts and durations, in memory. */
+let roomMetrics = new MatchMetrics();
+export function configureRooms(opts: { readonly config: ServerConfig; readonly limiter: RoomCreationLimiter; readonly metrics?: MatchMetrics }): void {
+  roomConfig = opts.config;
+  roomLimiter = opts.limiter;
+  if (opts.metrics) roomMetrics = opts.metrics;
+}
+const activeConfig = (): ServerConfig => (roomConfig ??= readServerConfig({ PORT: '0' }));
+
+/** S31: set on client-supplied room options by onAuth (always overwritten — a client cannot choose it): the creator's address. */
+const CREATOR_ADDRESS = '__creatorAddress';
+import type { RejectedMessage, RematchReadyMessage, ServerMessage, WelcomeMessage } from './protocol.ts';
+
+/** Room creation options. `seed` is honoured only outside production (D5). `rematchKey`: S30, server-internal (see `pendingRematches`). */
 export interface MatchRoomOptions {
   readonly seed?: number;
+  readonly rematchKey?: string;
 }
 
-/** Join options: a display name for a fresh seat, or a rejoin token for a reserved one. */
+/** Join options: a display name for a fresh seat, a rejoin token for a reserved one, or (S30) a rematch ticket. */
 export interface JoinOptions {
   readonly displayName?: string;
   readonly rejoinToken?: string;
+  readonly rematchTicket?: string;
 }
 
-/** Client → server message types accepted as Colyseus message types. */
-const CLIENT_TYPES = new Set(['READY', 'START', 'COMMAND', 'NO_BID', 'GET_REPLAY']);
+/**
+ * S30: rematch rooms being created, keyed by a random server-side key passed in the room's creation options. A
+ * client cannot forge one: an unknown key is ignored and the room is an ordinary lobby. Each entry holds the
+ * single-use tickets (ticket → the display name that seat had) for the humans who accepted.
+ */
+interface PendingRematch {
+  readonly plan: RematchPlan;
+  readonly tickets: Map<string, string>;
+}
+const pendingRematches = new Map<string, PendingRematch>();
+
+/**
+ * S30: register a rematch room-to-be — a fresh room key and one single-use ticket per accepted human (by player id).
+ * The key goes in the new room's creation options; each ticket to its player in REMATCH_READY.
+ */
+export function prepareRematch(plan: RematchPlan): { readonly key: string; readonly tickets: ReadonlyMap<string, string> } {
+  const key = newRematchCredential();
+  const tickets = new Map<string, string>(); // ticket → display name
+  const byPlayer = new Map<string, string>(); // player id → ticket
+  for (const h of plan.humans) {
+    const ticket = newRematchCredential();
+    tickets.set(ticket, h.displayName);
+    byPlayer.set(h.playerId, ticket);
+  }
+  pendingRematches.set(key, { plan, tickets });
+  return { key, tickets: byPlayer };
+}
+
+/** S30: after a rematch resolves, the finished room stays up at least this long — time for its players to move. */
+export const REMATCH_HANDOVER_MS = 15_000;
+
+/**
+ * Client → server message types accepted as Colyseus message types.
+ * `NO_BID` (v0.1) is retired, not retained — see protocol's `messages.ts`
+ * header: engine-v2 has a real `PASS_BID` command, so declining a bid is
+ * now an ordinary `COMMAND` message, not session-level metadata.
+ */
+const CLIENT_TYPES = new Set(['READY', 'START', 'COMMAND', 'GET_REPLAY', 'REMATCH']);
 
 /** D6: the room closes this long after the match finishes. */
 export const FINISHED_GRACE_MS = 60_000;
@@ -71,6 +133,20 @@ export const JOIN_ERROR = {
   ROOM_FULL: 5002,
   /** The match has started; only a rejoin token can enter. */
   MATCH_STARTED: 5003,
+  /** S30: a rematch room seats only the players it was made for — a valid, unused rematch ticket is required. */
+  REMATCH_TICKET: 5004,
+} as const;
+
+/**
+ * S31: refusals made during HTTP matchmaking (static onAuth / onCreate), before any WebSocket exists. Colyseus sends a
+ * matchmaking error's code as the HTTP status, so these are real HTTP statuses (JOIN_ERROR's 5xxx codes are for
+ * refusals at the WebSocket join, which travel as the join error's code instead).
+ */
+export const MATCHMAKE_REFUSAL = {
+  /** The request's Origin is not in the server's allowlist (config.ts). */
+  ORIGIN_REFUSED: 403,
+  /** This address has created too many rooms recently (limits.ts ROOM_CREATION_LIMIT). */
+  ROOM_LIMIT: 429,
 } as const;
 
 let roomCounter = 0;
@@ -84,6 +160,15 @@ export class MatchRoom extends Room {
   readonly #held = new Map<string, ServerMessage[]>();
   #gameClock!: Clock;
   #finishScheduled = false;
+  /** S30: the finished room's disposal timer and when it fires (game clock) — pushed back while a rematch is gathered. */
+  #finishTimer: ReturnType<Clock['setTimeout']> | null = null;
+  #finishAt = 0;
+  /** S30: in a rematch room, the unused tickets (ticket → display name). Null in an ordinary room. */
+  #rematchTickets: Map<string, string> | null = null;
+  /** S32: counters — when this room's match started (game clock), whether a second human was counted, rematch windows seen. */
+  #matchStartedAt: number | null = null;
+  #secondHumanCounted = false;
+  #rematchWindowsCounted = 0;
 
   /** Overridden by tests to inject a FakeClock. Production: real time. */
   protected createClock(): Clock {
@@ -95,7 +180,27 @@ export class MatchRoom extends Room {
     return process.env['NODE_ENV'] !== 'production';
   }
 
+  /**
+   * S31: every client matchmaking request (join, create, joinOrCreate, joinById) passes here first, with the HTTP
+   * request's headers and address. The Origin must be allowed (config.ts); the address is stamped on the options so
+   * that, if this request creates a room, onCreate can count it. Rooms the server creates itself (rematches) never
+   * pass here and are never counted.
+   */
+  static override async onAuth(_token: string, options: unknown, context: AuthContext): Promise<boolean> {
+    if (!isOriginAllowed(context.headers.get('origin'), activeConfig())) throw new ServerError(MATCHMAKE_REFUSAL.ORIGIN_REFUSED, 'Origin not allowed.');
+    if (typeof options === 'object' && options !== null) (options as Record<string, unknown>)[CREATOR_ADDRESS] = context.ip ?? 'unknown';
+    return true;
+  }
+
   override onCreate(options: MatchRoomOptions = {}): void {
+    // S31: cap rooms created per client address (production only; a server-made rematch room carries no address).
+    const creator = (options as Record<string, unknown>)[CREATOR_ADDRESS];
+    if (activeConfig().production && typeof creator === 'string' && !roomLimiter.tryCreate(creator)) {
+      throw new ServerError(MATCHMAKE_REFUSAL.ROOM_LIMIT, 'Too many new rooms from your network — try again in a few minutes.');
+    }
+    // S32: counted once the room is allowed to exist. (Read from the options before the pending-rematch lookup below.)
+    const createdForRematch = typeof options.rematchKey === 'string' && pendingRematches.has(options.rematchKey);
+    roomMetrics.roomCreated(createdForRematch ? 'rematch' : typeof creator === 'string' ? 'player' : 'other');
     this.maxClients = 4;
     this.autoDispose = true;
     // Colyseus-enforced per-client rate limit: exceeding it forcibly closes that client (it may rejoin by token).
@@ -103,6 +208,17 @@ export class MatchRoom extends Room {
     this.#gameClock = this.createClock();
     const seed = this.seedAllowed() && typeof options.seed === 'number' && Number.isInteger(options.seed) ? options.seed : undefined;
     const matchId = this.roomId ?? `match-${++roomCounter}`;
+    // S30: a rematch room — known only by a server-made key. Hidden from matchmaking at once, and kept alive (not
+    // auto-disposed while still empty) until its players arrive; the session starts it, or the join window ends.
+    const pending = typeof options.rematchKey === 'string' ? pendingRematches.get(options.rematchKey) : undefined;
+    if (pending && typeof options.rematchKey === 'string') {
+      pendingRematches.delete(options.rematchKey);
+      this.#rematchTickets = pending.tickets;
+      this.autoDispose = false;
+      void this.setPrivate(true).catch(() => {
+        /* listing unavailable (standalone room in tests) */
+      });
+    }
     // The session's timers run through this wrapper so the adapter observes every
     // state change the session makes on its own (timeouts can finish a match with
     // nobody connected, when no envelope would ever be delivered).
@@ -120,7 +236,15 @@ export class MatchRoom extends Room {
       clock: observed,
       sink: (to, message) => this.deliver(to, message),
       ...(seed !== undefined ? { seed } : {}),
+      onRematch: (plan) => void this.createRematch(plan),
+      ...(pending ? { rematch: { expectedHumans: pending.plan.humans.length, botNames: pending.plan.botNames, seatCount: pending.plan.seatCount } } : {}),
     });
+    if (pending) {
+      // S30: if nobody holding a ticket ever arrives, close the empty room (the session starts it if anyone did).
+      this.#gameClock.setTimeout(() => {
+        if (this.session.roomPhase === 'lobby' && this.session.seats.length === 0) void this.disconnect();
+      }, REMATCH_JOIN_MS + 1_000);
+    }
     this.onMessage('*', (client: Client, type: string | number, message: unknown) => {
       this.handleClientMessage(client, String(type), message);
     });
@@ -143,9 +267,21 @@ export class MatchRoom extends Room {
       }
       return;
     }
+    // S30: a rematch room seats only ticket holders, each under the name their seat had (server-held, not client-sent).
+    let displayName = sanitizeDisplayName(options.displayName);
+    if (this.#rematchTickets) {
+      const ticket = typeof options.rematchTicket === 'string' ? options.rematchTicket : null;
+      const name = ticket !== null ? this.#rematchTickets.get(ticket) : undefined;
+      if (ticket === null || name === undefined) {
+        this.#clients.delete(client.sessionId);
+        throw new ServerError(JOIN_ERROR.REMATCH_TICKET, 'This rematch is only for the players who were invited.');
+      }
+      this.#rematchTickets.delete(ticket);
+      displayName = name;
+    }
     // Hold this client's messages until WELCOME (the token) has been sent, so WELCOME is always its first message.
     this.#held.set(client.sessionId, []);
-    const result = this.session.join(client.sessionId, sanitizeDisplayName(options.displayName));
+    const result = this.session.join(client.sessionId, displayName);
     if (!result.ok) {
       this.#clients.delete(client.sessionId);
       this.#held.delete(client.sessionId);
@@ -157,6 +293,39 @@ export class MatchRoom extends Room {
     const held = this.#held.get(client.sessionId) ?? [];
     this.#held.delete(client.sessionId);
     for (const m of held) client.send(m.type, m);
+    // S32: invite conversion — a player-made room in which a second human takes a seat before the match starts.
+    if (!this.#secondHumanCounted && !this.#rematchTickets && this.session.roomPhase === 'lobby' && this.session.seats.filter((s) => s.controller === 'human').length >= 2) {
+      this.#secondHumanCounted = true;
+      roomMetrics.secondHumanJoined();
+    }
+    this.#afterSessionActivity(); // S30: a rematch room starts itself on its last arrival
+  }
+
+  /**
+   * S30: a finished room's rematch resolved — create the new room (same room type, a server-made key, no seed: a
+   * fresh one is drawn at start) and send each accepted human their ticket. If the room cannot be created, the
+   * finished room's choice is reopened.
+   */
+  /** S30/S32: make the rematch room through the matchmaker (tests override this to stand in for a live matchmaker). */
+  protected async createRematchRoom(rematchKey: string): Promise<{ readonly roomId: string }> {
+    return matchMaker.createRoom(this.roomName, { rematchKey });
+  }
+
+  protected async createRematch(plan: RematchPlan): Promise<void> {
+    const { key, tickets } = prepareRematch(plan);
+    try {
+      const listing = await this.createRematchRoom(key);
+      roomMetrics.rematchAccepted(); // S32: resolved with at least one human coming, and the rematch room exists
+      for (const [playerId, ticket] of tickets) {
+        const seat = this.session.seats.find((s) => s.playerId === playerId);
+        const client = seat?.clientId ? this.#clients.get(seat.clientId) : undefined;
+        if (client) client.send('REMATCH_READY', { type: 'REMATCH_READY', roomId: listing.roomId, ticket } satisfies RematchReadyMessage);
+      }
+    } catch (err) {
+      pendingRematches.delete(key);
+      console.error(`[MatchRoom ${this.roomId}] rematch room could not be created:`, err);
+      this.session.rematchFailed();
+    }
   }
 
   /** Unconsented disconnect: the seat is reserved by MatchSession; timers keep running. Rejoin is by our own token. */
@@ -169,7 +338,8 @@ export class MatchRoom extends Room {
   }
 
   override onDispose(): void {
-    this.session.dispose();
+    // S31: a room refused in onCreate (room-creation limit) is disposed before it ever had a session.
+    (this.session as MatchSession | undefined)?.dispose();
     this.#clients.clear();
   }
 
@@ -210,6 +380,8 @@ export class MatchRoom extends Room {
     const phase = this.session.roomPhase;
     if (!this.#started && phase !== 'lobby') {
       this.#started = true;
+      this.#matchStartedAt = this.#gameClock.now(); // S32
+      roomMetrics.matchStarted(this.session.isRematchRoom);
       this.autoDispose = false;
       void this.setPrivate(true).catch(() => {
         /* listing unavailable (standalone room in tests): nothing to hide from */
@@ -217,10 +389,29 @@ export class MatchRoom extends Room {
     }
     if (phase === 'finished' && !this.#finishScheduled) {
       this.#finishScheduled = true;
-      this.#gameClock.setTimeout(() => {
-        void this.disconnect();
-      }, FINISHED_GRACE_MS);
+      roomMetrics.matchEnded(this.#matchStartedAt === null ? Number.NaN : this.#gameClock.now() - this.#matchStartedAt); // S32
+      this.#scheduleFinish(this.#gameClock.now() + FINISHED_GRACE_MS);
     }
+    // S32: each rematch window this room opens is one "Play again" offer.
+    while (this.#rematchWindowsCounted < this.session.rematchWindowsOpened) {
+      this.#rematchWindowsCounted++;
+      roomMetrics.rematchOffered();
+    }
+    // S30: never close the finished room while a rematch is being gathered, or before its players have moved.
+    const rematchEnds = this.session.rematchEndsAt;
+    if (phase === 'finished' && rematchEnds !== null && this.#finishAt < rematchEnds + REMATCH_HANDOVER_MS) this.#scheduleFinish(rematchEnds + REMATCH_HANDOVER_MS);
+  }
+
+  #scheduleFinish(at: number): void {
+    if (this.#finishTimer !== null) this.#gameClock.clearTimeout(this.#finishTimer);
+    this.#finishAt = at;
+    this.#finishTimer = this.#gameClock.setTimeout(
+      () => {
+        this.#finishTimer = null;
+        void this.disconnect();
+      },
+      Math.max(0, at - this.#gameClock.now()),
+    );
   }
 
   /** Deliver one session message to the single client currently bound to that seat. */

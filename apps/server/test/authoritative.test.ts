@@ -36,22 +36,27 @@ test('authoritative: every state change is one accepted applyCommand; the reduce
   assert.equal(h2.session.stateHash(), seen.at(-1), 'the session state is exactly the last accepted reducer output');
 });
 
-test('authoritative: PlayerState.connected is never written by the server (presence lives outside GameState)', () => {
+test('authoritative: PlayerState has no connectivity field at all — presence lives outside GameState, and disconnect/rejoin never perturbs it', () => {
+  // engine-v2's PlayerState is {id, seat, displayName, cash, position, debt, emergencyCreditUsedThisMatch} — unlike
+  // v0.1, it was never given a `connected` field to begin with, so there is nothing for the server to accidentally
+  // write into. What's left to verify is that disconnect/rejoin themselves never touch engine state at all.
   const h = harness(['Maya', 'Ravi']);
   start(h);
-  const initial = h.state()!.players.map((p) => p.connected);
+  const before = h.state()!;
+  assert.ok(!('connected' in before.players[0]!), 'PlayerState has no connectivity field');
+  const beforePlayers = before.players.map((p) => ({ ...p }));
   h.session.leave(h.clients['p1']!);
   h.session.rejoin('c9', h.tokens['p1']!);
+  assert.deepEqual(h.state()!.players, beforePlayers, 'engine player state untouched by disconnect/rejoin');
   playToEnd(h);
-  assert.deepEqual(h.state()!.players.map((p) => p.connected), initial, 'engine field untouched across disconnect/rejoin');
 });
 
-test('authoritative: session metadata (presence, ready, deadline, NO_BID, tokens) is absent from GameState and from the replay record', () => {
+test('authoritative: session metadata (presence, ready, deadline, tokens) is absent from GameState and from the replay record', () => {
   const h = harness(['Maya', 'Ravi', 'Lee']);
   start(h);
   playToEnd(h);
   const stateText = JSON.stringify(h.state());
-  for (const word of ['presence', 'ready', 'deadline', 'noBid', 'token', 'rejoin', 'endsAt', 'creator']) assert.ok(!stateText.includes(`"${word}"`), `${word} in GameState`);
+  for (const word of ['presence', 'ready', 'deadline', 'token', 'rejoin', 'endsAt', 'creator']) assert.ok(!stateText.includes(`"${word}"`), `${word} in GameState`);
   const recText = JSON.stringify(h.session.record());
-  for (const word of ['presence', 'ready', 'deadline', 'NO_BID', 'token', 'endsAt', 'creator', 'connected']) assert.ok(!recText.includes(word), `${word} in replay record`);
+  for (const word of ['presence', 'ready', 'deadline', 'token', 'endsAt', 'creator', 'connected']) assert.ok(!recText.includes(word), `${word} in replay record`);
 });

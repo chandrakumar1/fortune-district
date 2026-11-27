@@ -17,7 +17,7 @@
  * never writes through one.
  */
 
-import type { Envelope, RejectedMessage, WelcomeMessage } from '../protocol.ts';
+import type { Envelope, RejectedMessage, RematchReadyMessage, WelcomeMessage } from '../protocol.ts';
 import type { PlayerId } from '../engine.ts';
 import { computeClockOffset, remainingMs as computeRemainingMs } from './clock.ts';
 import type { TokenStore } from './tokenStore.ts';
@@ -35,6 +35,12 @@ export interface SessionSnapshot {
 
 export type SessionListener = (snapshot: SessionSnapshot) => void;
 
+/** S30: where the rematch is and the single-use ticket that seats this player there. Never part of `snapshot`. */
+export interface RematchInvite {
+  readonly roomId: string;
+  readonly ticket: string;
+}
+
 export interface ClientSessionOptions {
   readonly tokenStore: TokenStore;
   /** Wall-clock source; defaults to Date.now. Tests inject a fixed/fake clock instead of scattering Date.now() calls. */
@@ -51,6 +57,7 @@ export class ClientSession {
   #lastRejected: RejectedMessage | null = null;
   #clockOffsetMs: number | null = null;
   readonly #listeners = new Set<SessionListener>();
+  readonly #rematchListeners = new Set<(invite: RematchInvite) => void>();
 
   constructor(opts: ClientSessionOptions) {
     this.#tokenStore = opts.tokenStore;
@@ -79,6 +86,12 @@ export class ClientSession {
   /** Presentation-only time remaining on the current deadline. Never an authoritative timeout decision — the server alone decides timeouts. */
   remainingMs(now: number = this.#now()): number | null {
     return computeRemainingMs(this.#envelope?.deadline ?? null, this.#clockOffsetMs, now);
+  }
+
+  /** S30: called once when the server says this player's rematch room is ready (REMATCH_READY). */
+  onRematchReady(listener: (invite: RematchInvite) => void): () => void {
+    this.#rematchListeners.add(listener);
+    return () => this.#rematchListeners.delete(listener);
   }
 
   onChange(listener: SessionListener): () => void {
@@ -110,6 +123,12 @@ export class ClientSession {
       case 'REJECTED':
         this.#handleRejected(payload as RejectedMessage);
         return;
+      case 'REMATCH_READY': {
+        const msg = payload as RematchReadyMessage;
+        if (typeof msg?.roomId !== 'string' || typeof msg.ticket !== 'string') return;
+        for (const l of this.#rematchListeners) l({ roomId: msg.roomId, ticket: msg.ticket });
+        return;
+      }
       default:
         return; // REPLAY and anything else: outside Slice 3's required responsibilities (WELCOME/VIEW/REJECTED only)
     }

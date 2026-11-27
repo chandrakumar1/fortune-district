@@ -163,13 +163,13 @@ test('obligation: a propertyless payer — no liquidation, no pledge — still h
   assert.equal(whoseDecision(state), payer);
 });
 
-test('obligation: bankruptcy becomes the only legal command once liquidation, pledging, AND this crisis\'s emergency credit are all exhausted (Phase C6)', () => {
+test('obligation: no legal command remains once liquidation, pledging, AND this crisis\'s emergency credit are all exhausted — restored founding pillars (product decision, v0.2 restoration pass) mean there is no further step to offer; in real play this exact shape never persists, since closeOrContinueObligation (internal.ts) auto-converts the remainder to debt the instant it arises', () => {
   const { s, payer, owedTo } = setup();
   // Owns nothing (no liquidation/pledge options) and has already drawn
   // emergency credit once for this same crisis.
   const state = inObligation(s, payer, owedTo, 9, 200, 0, true);
-  assert.deepEqual(legalCommands(state, payer), [{ type: 'DECLARE_BANKRUPTCY', by: payer }]);
-  assert.equal(whoseDecision(state), payer, 'the payer still "owns" the (currently unresolvable) decision');
+  assert.deepEqual(legalCommands(state, payer), []);
+  assert.equal(whoseDecision(state), payer, 'the payer still "owns" this directly-constructed state, even with nothing legal left in it');
 });
 
 test('obligation: a refund that overshoots the remaining amount pays it off exactly and the excess becomes ordinary free cash', () => {

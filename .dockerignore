@@ -1,0 +1,19 @@
+# S31 — keep the server image small and free of local files.
+**/node_modules
+**/dist
+**/.env
+**/.env.*
+!**/.env.example
+.git
+.DS_Store
+*.log
+sim-out
+apps/client/src
+apps/client/public
+apps/client/test
+apps/hotseat/src
+apps/hotseat/assets
+apps/hotseat/test
+apps/server/test
+packages/*/test
+docs

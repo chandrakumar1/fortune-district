@@ -38,7 +38,7 @@ client ──▶ engine ◀── server
                 └── simulator
 ```
 
-`engine` depends on **nothing** (zero runtime dependencies — enforced by review). `simulator` depends only on `engine`. `server` and `client` depend on `engine` and never on each other or on `simulator`.
+`engine` depends on **nothing** (zero runtime dependencies — enforced by review). `simulator` depends only on `engine`. `server` and `client` depend on `engine` and never on each other. The client never depends on `simulator`; the server depends on it for **one** purpose only (S9c, owner-approved): the engine-v2 bots that fill empty seats in live rooms, imported solely through `apps/server/src/bots.ts` from the `@fortune-district/simulator/v2` subpath (enforced by a guard test).
 
 See [ADR-0003](adr/0003-monorepo-layout.md).
 

@@ -1,0 +1,3396 @@
+/*
+ * Fortune District — visual direction. S23a: a warm tabletop board game — a board laid out on a table: warm ivory
+ * paper tiles and panels, a forest-green felt table and frame, terracotta for highlights / danger / the active player,
+ * golden yellow for money, rewards and network completion. Modern and clean, but tactile. Colour, type, shape and
+ * shadow only — no textures or image assets. (Supersedes Session 2's "futuristic district at night".)
+ *
+ * Contrast rules (WCAG, body text ≥ 4.5:1 — measured for S23a):
+ *   - raw terracotta (#D96D4F) and raw gold (#E6B84C) are FILLS only on ivory; text uses --accent / --gold-ink;
+ *   - terracotta and gold fills carry dark --on-accent text; seat-colour fills carry white --on-seat text;
+ *   - on the green table (top bar, bottom bar) text uses the on-table set scoped below.
+ */
+
+:root {
+  /* S23a palette roles */
+  --ivory: #f4e9d5;
+  --forest: #20483d;
+  --forest-deep: #183a31;
+  --terracotta: #d96d4f;
+  --gold: #e6b84c;
+  --sky: #79b7c7;
+  --violet: #a68ac7;
+
+  /* Surfaces: ivory panels and cards on a green table */
+  --bg: var(--forest);
+  --surface: var(--ivory);
+  --surface-raised: #fbf6ec;
+  --surface-sunk: #eadbc0;
+  --border: #d6c4a2;
+  --frame: var(--forest-deep);
+
+  /* Text (on ivory) */
+  --text: #262019;
+  --text-dim: #615849;
+  --accent: #9e4428; /* terracotta, text-safe on ivory (5.3:1): highlights, the active player */
+  --accent-fill: var(--terracotta);
+  --accent-dim: #e2b09f;
+  --on-accent: #1f1a14; /* text on a terracotta or gold fill */
+  --on-seat: #ffffff; /* text on a seat-colour fill */
+  --gold-ink: #7a580d; /* gold, text-safe on ivory */
+  --low-time: #9a4b12; /* S15: the low-time warning — warm, not alarm-red */
+  --trade-gold: var(--gold); /* S13c: the board's ★ network-completer gold, reused for trade highlights */
+  --danger: #a33a2b;
+
+  /* Category accents (the strip along each district card's top edge). S23a: re-picked for the warm palette and kept
+     clear of each other, of the four seat colours, of terracotta and of gold — see boardStyles.ts. */
+  --cat-residential: #79b7c7; /* Living — sky blue */
+  --cat-tech: #a68ac7; /* Technology — soft violet */
+  --cat-leisure: #e08aa4; /* Culture — rose */
+  --cat-industry: #b58a62; /* Industry — clay */
+  --cat-energy: #b9c552; /* Energy — lime (no longer yellow: golden yellow now means money) */
+  --cat-transit: #6fb193; /* Transit — sage */
+
+  /* Depth: things resting on the table */
+  --shadow-card: 0 1px 2px rgba(24, 40, 32, 0.18), 0 3px 8px rgba(24, 40, 32, 0.14);
+  --shadow-panel: 0 2px 4px rgba(10, 24, 19, 0.25), 0 8px 22px rgba(10, 24, 19, 0.28);
+  --table-glow: #2b5a4c; /* the pool of light on the felt */
+  --pulse-down: #4d5d74; /* S27d: City Pulse "suppressed" — white text on it ≥ 4.5:1 */
+  --pulse-down-line: #9fb0c8; /* S27d: its outline on the dark top bar */
+  --ink-tint: rgba(38, 32, 25, 0.05); /* a faint stripe/hatch in ink */
+
+  /* Typography (S23a): Nunito for names, headings and text; IBM Plex Mono for every figure (tabular by design).
+     Both SIL Open Font License 1.1, loaded from Google Fonts in index.html. */
+  --font-heading: 'Nunito', 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', 'Courier New', monospace;
+
+  color-scheme: light;
+}
+
+/*
+ * S25: the same tabletop at night — a darker felt, deeper slate panels and cards, light ink. Identity colours (the six
+ * categories and four seats) are unchanged: category strips carry dark text in both themes, and seat fills carry white
+ * text. Measured for S25: every text token ≥ 4.5:1 on every dark surface (see the S25 report).
+ */
+:root[data-theme='dark'] {
+  --forest: #142a23;
+  --forest-deep: #0c1a15;
+  --bg: var(--forest);
+  --surface: #272b28;
+  --surface-raised: #30352f;
+  --surface-sunk: #1f2320;
+  --border: #434a42;
+  --frame: var(--forest-deep);
+  --text: #ede4d1;
+  --text-dim: #b3aa97;
+  --accent: #f09a7f; /* light terracotta, text-safe on slate */
+  --accent-fill: var(--terracotta);
+  --accent-dim: #7a4334;
+  --gold-ink: #e6b84c;
+  --low-time: #f2a88f;
+  --danger: #f39a8b; /* S26: a touch lighter, so it clears 4.5:1 on danger-tinted and selected surfaces too */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), 0 3px 8px rgba(0, 0, 0, 0.3);
+  --shadow-panel: 0 2px 4px rgba(0, 0, 0, 0.4), 0 8px 22px rgba(0, 0, 0, 0.45);
+  --table-glow: #1d3a30;
+  --ink-tint: rgba(237, 228, 209, 0.05);
+  color-scheme: dark;
+}
+
+:root[data-theme='dark'] :is(.topbar, .bottombar) {
+  --text-dim: #b8c3b2;
+}
+
+/* S25 (dark): the high bidder's name in light text, underlined in their seat colour (a deep seat colour as text would fall below 4.5:1 on slate). */
+:root[data-theme='dark'] .auction-live-holder {
+  color: var(--text);
+  text-decoration: underline 2px var(--seat-accent);
+  text-underline-offset: 3px;
+}
+
+/* S23a: the green table's own text set — the top and bottom bars sit directly on the felt. */
+:is(.topbar, .bottombar) {
+  --text: #f4e9d5;
+  --text-dim: #c3cdbb;
+  --accent: #f2a88f; /* light terracotta (5.2:1 on the table) */
+  --accent-dim: rgba(242, 168, 143, 0.45);
+  --low-time: #f2a88f;
+  --border: rgba(244, 233, 213, 0.22);
+  --surface-raised: rgba(244, 233, 213, 0.1);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-heading);
+  font-size: 14px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums; /* S23a: any figure set in Nunito is tabular too */
+}
+
+button {
+  font-family: inherit;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Shell / layout                                                          */
+/* ---------------------------------------------------------------------- */
+
+.app-shell {
+  /* S10: exactly the viewport — never taller. With only a min-height, any panel whose content grew (a buy card, an
+     auction control) made the whole page, the grid row and so the board itself taller, and the ring re-laid out. */
+  height: 100vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  /* S23a: the felt table — a soft pool of light over the board, deepening towards the edges. Colour only. */
+  background:
+    radial-gradient(ellipse at 50% 45%, var(--table-glow) 0%, transparent 70%),
+    var(--bg);
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  /* S8: slimmed from 64px so the board gets the height (the ring grows into it — boardGeometry's fit-to-box layout). */
+  height: 44px;
+  padding: 0 20px;
+  background: var(--forest-deep);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.25);
+  flex-shrink: 0;
+}
+
+.topbar-title {
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: 28px;
+  letter-spacing: 0.04em;
+  margin: 0;
+  color: var(--text);
+}
+
+.topbar-title .accent {
+  color: var(--accent);
+}
+
+/* Compact in-game brand mark — the topbar is restrained; the larger .topbar-title moment belongs to the lobby only. */
+.topbar-brand {
+  /* S8: name and district code on one line, to fit the slimmer bar. */
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  line-height: 1.1;
+}
+
+.topbar-brand-name {
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: 0.03em;
+  color: var(--text);
+}
+
+.topbar-brand-code {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  color: var(--text-dim);
+  text-transform: uppercase;
+}
+
+.topbar-round {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+  text-transform: uppercase;
+}
+
+/* B2.5 §13/14: final round / match complete — the same restrained mint accent used everywhere else, never a new color. */
+.topbar-round.is-emphasized {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.topbar-timer {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+}
+
+/* S15: low time (≤ 5 s) — a warm colour shift and a slow, gentle pulse. No layout change (transform only). */
+.topbar-timer.is-low {
+  display: inline-block;
+  color: var(--low-time);
+  font-weight: 700;
+  animation: timer-low-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes timer-low-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.7; transform: scale(1.08); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topbar-timer.is-low { animation: none; }
+}
+
+/* S27d: City Pulse in the top bar, beside the round — the active event and the next one (rebuilt from v0.1's orphaned
+   .pulse-indicator, which was made for the old dark theme and used by nothing). The bar keeps its fixed 44px height. */
+.topbar-centre {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.pulse-readout {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.pulse-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.pulse-group.is-next {
+  animation: pulse-next-heads-up 1100ms ease-out 2;
+}
+
+@keyframes pulse-next-heads-up {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--gold) 60%, transparent); }
+  100% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--gold) 0%, transparent); }
+}
+
+.pulse-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.pulse-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px 1px 5px;
+  border-radius: 999px;
+  border-left: 3px solid var(--category-color, transparent);
+  font-family: var(--font-heading);
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 18px;
+}
+
+.pulse-chip-arrow {
+  font-size: 10px;
+}
+
+.pulse-chip-factor {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Active: solid — gold ▲ (dark ink on gold), slate ▼ (white on slate). */
+.pulse-chip.is-boost {
+  background: var(--gold);
+  color: var(--on-accent);
+}
+
+.pulse-chip.is-suppress {
+  background: var(--pulse-down);
+  color: #ffffff;
+}
+
+/* Next: outlined — the same arrows, hollow, so "coming" never reads as "now". */
+.pulse-chip.is-next {
+  background: transparent;
+  color: var(--text);
+  border-top: 1.5px solid;
+  border-right: 1.5px solid;
+  border-bottom: 1.5px solid;
+}
+
+.pulse-chip.is-next.is-boost {
+  border-color: var(--gold);
+  border-left-color: var(--category-color, var(--gold));
+}
+
+.pulse-chip.is-next.is-suppress {
+  border-color: var(--pulse-down-line);
+  border-left-color: var(--category-color, var(--pulse-down-line));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse-group.is-next { animation: none; }
+}
+
+/* S27d: room for the widest readout (active + next) — below 1360px the district code steps aside while a next event
+   is announced (it is the least-needed text in the bar; the room code is also in the lobby). The bar stays 44px. */
+@media (max-width: 1359px) {
+  .topbar:has(.pulse-group.is-next) .topbar-brand-code {
+    display: none;
+  }
+}
+
+.main-layout {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr) 300px;
+  /* S10: the one row is exactly the space left — panels scroll inside it, nothing ever grows it. */
+  grid-template-rows: minmax(0, 1fr);
+  gap: 14px;
+  padding: 12px 20px;
+  min-height: 0;
+}
+
+/* S8: the right column stacks the action panel (takes the remaining height, scrolls) over the move-history panel
+   (capped height, scrolls) — the history is never drawn over the board. */
+.right-column {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+}
+
+.right-column > .panel:first-child {
+  flex: 1 1 auto;
+}
+
+.panel {
+  /* S23a: a warm ivory surface in the forest-green frame, resting on the table. */
+  background: var(--surface);
+  border: 3px solid var(--frame);
+  box-shadow: var(--shadow-panel);
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.panel-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  margin: 0 0 4px;
+}
+
+.bottombar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  /* S8: slimmed from 56px so the board gets the height. */
+  height: 36px;
+  padding: 0 20px;
+  border-top: 1px solid rgba(0, 0, 0, 0.25);
+  background: var(--forest-deep);
+  flex-shrink: 0;
+}
+
+.bottombar-stats {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.bottombar-stats .sep {
+  color: var(--text-dim);
+}
+
+.bottombar-stats .label {
+  color: var(--text-dim);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Player identity / hero values                                          */
+/* ---------------------------------------------------------------------- */
+
+.identity-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+  border: 1px solid var(--accent-dim);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.hero-value-row {
+  display: flex;
+  gap: 20px;
+}
+
+.hero-value {
+  flex: 1;
+}
+
+.hero-value-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  margin: 0 0 2px;
+}
+
+.hero-value-number {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 30px;
+  color: var(--accent);
+  transition: color 300ms ease, transform 300ms ease;
+}
+
+.hero-value-number.secondary {
+  color: var(--text);
+  font-size: 22px;
+}
+
+.hero-value-number.flash {
+  animation: value-flash 700ms ease-out;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Player panel cards (left panel)                                        */
+/* ---------------------------------------------------------------------- */
+
+.player-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.player-card {
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  /* B2.4 §11: a subtle seat-color left edge on every roster card (via --seat-color, set inline per player) — the
+     same color their owned board tiles use, so "this player" reads consistently between the roster and the
+     board without ever tinting the whole card. */
+  border-left: 3px solid var(--seat-color, var(--border));
+}
+
+/* The viewer's own card: brighter surface, mint accent, stronger hierarchy. */
+.player-card.is-self {
+  background: linear-gradient(160deg, color-mix(in srgb, var(--accent-fill) 10%, transparent), var(--surface-raised));
+  border-color: var(--accent-dim);
+}
+
+.player-card.is-self.is-turn {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-dim);
+}
+
+.player-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.player-card-name {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  font-size: 14px;
+}
+
+/* S9c: the small "BOT" label next to a bot seat's name — present wherever that name is shown in a player list. */
+.bot-marker {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 15px;
+  vertical-align: 2px;
+}
+
+.player-card.is-self .player-card-name {
+  font-size: 15px;
+}
+
+/* B2.6: a restrained leverage-token indicator — factual count only, never labeled "comeback"/"leading"/etc. Sits
+   at the far end of the (already flex/space-between) head row, next to the name, never competing with cash. */
+.player-card-leverage {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent);
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+
+.player-card-cash {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 15px;
+  margin-top: 4px;
+}
+
+.player-card.is-self .player-card-cash {
+  font-size: 26px;
+  color: var(--accent);
+}
+
+.player-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+  margin-top: 2px;
+}
+
+/* B2.4 §11: a small seat-colored dot ties the property COUNT back to WHOSE portfolio it is, reusing the same
+   --seat-color the card's own left edge already carries — never the count's only differentiator (the number/word
+   itself already says whose it is via the card it's inside), just a light reinforcing accent. */
+.player-card-property-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--seat-color, var(--text-dim));
+}
+
+/* B2.6: debt/credit line are visually distinct from cash — their own row, own (muted, factual, never alarmist)
+   color — never folded into the cash number itself. Debt uses a dim warm tone (real financial obligation);
+   credit line stays neutral (an already-used resource, not a growing problem the way debt is). */
+.player-card-debt,
+.player-card-credit {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.player-card-debt {
+  color: color-mix(in srgb, var(--danger) 85%, transparent);
+}
+
+.player-card-credit {
+  color: var(--text-dim);
+}
+
+/* Opponent cards: quieter, lower contrast, still readable. */
+.player-card:not(.is-self) {
+  /* S25: no fade — the dimmer, smaller text already quiets an opponent's card (0.86 opacity fell to 4.45:1 in the dark theme) */
+  padding: 8px 10px;
+}
+
+.player-card:not(.is-self) .player-card-name {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.player-card.is-active-turn {
+  border-color: var(--accent-dim);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Property cards                                                          */
+/* ---------------------------------------------------------------------- */
+
+.property-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.property-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  animation: card-acquire 900ms ease-out;
+}
+
+.property-card.state-mine {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-fill) 25%, transparent);
+}
+
+.property-card.state-opponent {
+  border-style: dashed;
+}
+
+.property-card.state-completed {
+  background: linear-gradient(90deg, var(--surface-raised), color-mix(in srgb, var(--accent-fill) 8%, transparent));
+}
+
+.property-card.state-boosted {
+  box-shadow: 0 0 0 1px var(--category-color, var(--accent)), 0 0 12px -2px var(--category-color, var(--accent));
+}
+
+.property-card.state-suppressed {
+  opacity: 0.55;
+  background-image: repeating-linear-gradient(135deg, transparent, transparent 6px, var(--ink-tint) 6px, var(--ink-tint) 12px);
+}
+
+/* Stage 4 (engine-v2): a pledged district (§25.6) — not tradeable, no income until recovered. Danger-tinted, same language as the board's own lock badge, never the category-boosted look above. */
+.property-card.state-pledged {
+  border-color: var(--danger);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 20%, transparent);
+}
+
+/* Reserved for a future property-selection interaction — not wired to any interaction in this pass, styling only. */
+.property-card.selected {
+  border-color: var(--category-color, var(--accent));
+  box-shadow: 0 0 0 1px var(--category-color, var(--accent)), 0 0 14px -3px var(--category-color, var(--accent));
+  animation: selected-pulse 1800ms ease-in-out infinite;
+}
+
+.property-glyph {
+  font-size: 16px;
+  color: color-mix(in srgb, var(--category-color, var(--text-dim)) 45%, var(--text)); /* S23a: the category hue, darkened to ≥ 4.5:1 on ivory */
+  width: 20px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.property-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.property-name {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.property-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.upgrade-dots {
+  display: flex;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.upgrade-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 1px;
+  background: var(--border);
+}
+
+.upgrade-dot.filled {
+  background: var(--category-color, var(--accent));
+}
+
+.empty-note {
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Board placeholder                                                       */
+/* ---------------------------------------------------------------------- */
+
+/* The outer frame around the Phaser canvas — border/radius/clipping only.
+   The board surface, ambient glow and center "Fortune District / City Core"
+   text are now drawn by Phaser itself (BoardScene.ts), which owns board-
+   local visuals per the approved React/Phaser split. */
+.board-placeholder {
+  position: relative;
+  /* A grid item, not a flex item (.main-layout is a CSS grid) — stretches to fill
+     its column/row by the grid's own default `align-items`/`justify-items: stretch`,
+     giving it a real, viewport-responsive height without any fixed pixel value. */
+  min-width: 0;
+  min-height: 420px;
+  border-radius: 16px;
+  /* S23a: the board's frame — the same forest-green frame as the panels, around the felt. */
+  border: 4px solid var(--frame);
+  box-shadow: var(--shadow-panel);
+  overflow: hidden;
+}
+
+/* Fills the frame; Phaser's canvas fills this in turn (Phaser.Scale.NONE — BoardGame.ts drives sizing itself via ResizeObserver, not Phaser's own auto-resize). */
+.board-host {
+  position: absolute;
+  inset: 0;
+}
+
+/* Move history (§20/B1.7 §15). S8: no longer an overlay on the board (it covered the upper-right tiles once it held
+   4-5 entries) — a panel of its own at the bottom of the right column, height-capped and scrollable. */
+.history-rail {
+  /* S10: a FIXED share of the right column (it used to be content-sized, so every new entry resized the action panel
+     above it). Entries scroll inside; the action panel's size never changes with phase or history. */
+  flex: 0 0 28%; /* S15: 32% → 28%, giving the action panel the height it needs at 1280×800; rows compacted below so all five still fit */
+  max-height: 28%;
+  gap: 4px;
+}
+
+.history-rail-empty {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.history-rail-entry {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  animation: rail-enter 350ms ease-out;
+}
+
+.history-rail-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translateY(-1px);
+}
+
+.history-rail-icon {
+  flex-shrink: 0;
+  font-size: 9px;
+}
+
+.history-rail-text {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text); /* S23a: full ink, so even the oldest (most faded) entry stays ≥ 4.5:1 */
+}
+
+.history-rail-text strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+@keyframes rail-enter {
+  from {
+    opacity: 0;
+    transform: translateX(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* ---------------------------------------------------------------------- */
+/* Action panel                                                            */
+/* ---------------------------------------------------------------------- */
+
+.turn-banner {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+}
+
+.turn-banner.is-active {
+  color: var(--accent);
+  border-color: var(--accent-dim);
+  box-shadow: 0 0 0 1px var(--accent-dim);
+}
+
+.waiting-note {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-dim); /* S23a: no extra fade — ink-dim alone is the quiet tone (5.8:1) */
+  margin: 2px 2px 0;
+}
+
+/* The property/context header shown above an action group (buy/decline, upgrade, auction) — a compact info block, never a modal. */
+.context-card {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--category-color, var(--border));
+}
+
+.context-card-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-dim); /* S23a: no extra fade (it fell to 3.3:1 on ivory) */
+  margin-bottom: 2px;
+}
+
+.context-card-name {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.context-card-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: color-mix(in srgb, var(--category-color, var(--text-dim)) 45%, var(--text)); /* S23a: the category hue, darkened to ≥ 4.5:1 on ivory */
+  margin-top: 2px;
+}
+
+.context-card-price {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-dim);
+  margin-top: 6px;
+}
+
+.context-card-price .value {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* B2.2 §9: real ownership, shown only when the context/selected tile is actually owned — seat-colored identity dot, never color-alone (the dot is paired with the real name/"YOU" text). */
+.context-card-owner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.context-card-owner-dot {
+  flex-shrink: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+/* B2.3 §5: COST/YOUR BALANCE/AFTER PURCHASE — secondary to the BUY PROPERTY action below it, real numbers only. */
+.context-card-cost {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.context-card-cost-row {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.context-card-cost-row .value {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.context-card-cost-after .value {
+  color: var(--accent);
+}
+
+/* ---------------------------------------------------------------------- */
+/* B2.6: economic transparency — yield result, auction bid control          */
+/* ---------------------------------------------------------------------- */
+
+/* A brief, high-signal "why did my money change" result — see YieldResultBanner's own doc comment (App.tsx). */
+.yield-banner {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  animation: economy-flash-in 220ms ease-out;
+}
+
+.yield-banner.is-gain {
+  border-left: 3px solid var(--accent);
+}
+
+.yield-banner.is-loss {
+  border-left: 3px solid color-mix(in srgb, var(--danger) 60%, transparent);
+}
+
+.yield-banner-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  flex-basis: 100%;
+}
+
+.yield-banner-amount {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 18px;
+}
+
+.yield-banner.is-gain .yield-banner-amount {
+  color: var(--accent);
+}
+
+.yield-banner.is-loss .yield-banner-amount {
+  color: color-mix(in srgb, var(--danger) 90%, transparent);
+}
+
+.yield-banner-detail {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+@keyframes economy-flash-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* The bid amount control (S18b: the next bid in an ascending auction) — see AuctionBidControl's own doc comment (App.tsx). */
+.auction-bid {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auction-bid-row {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.auction-bid-row .value {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.auction-bid-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+}
+
+.auction-bid-step {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.auction-bid-step:hover:not(:disabled) {
+  border-color: var(--accent-dim);
+  color: var(--accent);
+}
+
+.auction-bid-step:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.auction-bid-input {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+
+.auction-bid-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+/* Hide native number spinners — the compact +/- stepper buttons replace them. */
+.auction-bid-input::-webkit-outer-spin-button,
+.auction-bid-input::-webkit-inner-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.auction-bid-input[type='number'] {
+  appearance: textfield;
+}
+
+.economy-note {
+  margin-top: 0;
+}
+
+.leverage-note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Match result panel (B2.5 §15/17)                                        */
+/* ---------------------------------------------------------------------- */
+
+.result-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.result-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--seat-color, var(--border));
+}
+
+/* The real winner (ranking[0]) — a slightly brighter surface and mint border, never gold/trophy styling. */
+.result-entry.is-winner {
+  background: linear-gradient(160deg, color-mix(in srgb, var(--accent-fill) 10%, transparent), var(--surface-raised));
+  border-color: var(--accent-dim);
+}
+
+.result-entry.is-self .result-name {
+  color: var(--text);
+}
+
+.result-place {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.result-entry.is-winner .result-place {
+  border-color: var(--accent-dim);
+  color: var(--accent);
+}
+
+.result-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.result-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-heading);
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-dim);
+}
+
+.result-winner-tag {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-dim);
+}
+
+.result-meta {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-dim);
+  /* S25: no fade (0.75 opacity fell to 3.4:1 on the light theme's results panel) */
+}
+
+.result-networth {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.result-entry.is-winner .result-networth {
+  color: var(--accent);
+}
+
+.action-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.action-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-family: var(--font-heading);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 150ms ease, background 150ms ease, transform 100ms ease;
+}
+
+.action-button:hover:not(:disabled) {
+  border-color: var(--accent-dim);
+}
+
+.action-button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.action-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.action-button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.action-button .value {
+  font-family: var(--font-mono);
+}
+
+/* Exactly one action is styled .primary at a time — the single dominant, mint-accented control. */
+.action-button.primary {
+  /* S23a: the one dominant control is a solid terracotta highlight with dark text (5.1:1). */
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  box-shadow: var(--shadow-card);
+  border-color: var(--accent);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  font-weight: 600;
+}
+
+.action-button.primary .value {
+  color: var(--on-accent);
+}
+
+.action-button.primary:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+/* B2.3 §4: the BUY PROPERTY action — an .action-button.primary underneath. S24: B2.3's thin seat-colour edge at its
+   left (a ::before stripe) is gone — on S23a's solid terracotta fill it read as a stray vertical line. */
+.buy-property-button {
+  position: relative;
+  transition: border-color 150ms ease, background 150ms ease, transform 100ms ease, filter 150ms ease;
+}
+
+.buy-property-button:hover:not(:disabled) {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.buy-property-button:active:not(:disabled) {
+  transform: scale(0.97) translateY(0);
+}
+
+/* The ONE authoritative roll action in the right panel (B1.7 §10/11) — visually dominant, distinct even among
+   other .primary actions. S1: this is the ONLY roll control; the centre board panel only presents the dice.
+   B2.2 §5: only ever rendered when it's genuinely actionable (App.tsx conditions it on a real `rollCommand`), so
+   a gentle always-on breathing pulse is safe here — there's no "disabled but breathing" state to guard against. */
+.roll-dice-button {
+  justify-content: center;
+  font-size: 16px;
+  padding: 14px 14px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent-fill) 28%, transparent), color-mix(in srgb, var(--accent-fill) 8%, transparent));
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-dim), 0 0 18px -6px var(--accent);
+  animation: roll-breathe 2600ms ease-in-out infinite;
+}
+
+.roll-dice-button:hover:not(:disabled) {
+  box-shadow: 0 0 0 1px var(--accent), 0 0 26px -3px var(--accent);
+  filter: brightness(1.06);
+}
+
+.roll-dice-button:active:not(:disabled) {
+  transform: scale(0.97);
+  animation-play-state: paused;
+}
+
+@keyframes roll-breathe {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1px var(--accent-dim), 0 0 18px -6px var(--accent);
+  }
+  50% {
+    box-shadow: 0 0 0 1px var(--accent), 0 0 24px -4px var(--accent);
+  }
+}
+
+/* Additional same-kind options (e.g. a second upgrade target) — present, real, but not competing with the one primary action for attention. */
+.action-button.neutral {
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  font-size: 13px;
+}
+
+.action-button.neutral .value {
+  color: var(--text-dim);
+}
+
+.action-button.secondary {
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
+.action-button.secondary:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--text-dim);
+}
+
+/* Only for a genuinely destructive/irreversible action — unused by any current v0.1 command, styling reserved. */
+.action-button.danger {
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.action-button.danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Trades (§25.7, Stage 4 — engine-v2 bounded trading)                     */
+/* ---------------------------------------------------------------------- */
+
+.trade-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.trade-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+}
+
+.trade-card-row {
+  font-size: 13px;
+  color: var(--text);
+}
+
+/* S12: the develop list — its own bordered section (separate from the landed-tile context card above) and its own
+   scroll area, so any number of rows never resizes the action panel or the board. */
+.develop-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  min-height: 0;
+  flex-shrink: 0;
+}
+
+.develop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 228px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.develop-row {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--category-color, var(--border));
+  background: var(--surface-raised);
+  flex-shrink: 0;
+}
+
+.develop-row.is-hovered,
+.develop-row:focus-visible {
+  border-color: var(--accent);
+  border-left-color: var(--category-color, var(--accent));
+  outline: none;
+}
+
+.develop-row-head,
+.develop-row-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.develop-row-foot {
+  align-items: center;
+}
+
+.develop-name {
+  font-family: var(--font-heading);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.develop-meta,
+.develop-income {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.develop-cost {
+  flex-shrink: 0;
+  min-width: 64px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.develop-cost:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--surface);
+}
+
+.develop-cost:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* An unaffordable row stays readable — only the cost is struck out; the reason shows on hover/focus (and as the
+   row's title). The disabled button lets the pointer through so hovering anywhere on the row works. */
+.develop-row.is-disabled .develop-cost {
+  border-color: var(--border);
+  color: var(--text-dim);
+  text-decoration: line-through;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.develop-row.is-disabled .develop-name {
+  color: var(--text-dim);
+}
+
+.develop-reason {
+  /* its line is reserved (visibility, not display) so revealing it on hover never shifts the rows below */
+  visibility: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--danger);
+}
+
+.develop-row.is-disabled:hover .develop-reason,
+.develop-row.is-disabled:focus-visible .develop-reason,
+.develop-row.is-disabled.is-hovered .develop-reason {
+  visibility: visible;
+}
+
+/* S13c: trading in the right-hand action panel. Everything here lives inside the (internally scrolling) .panel, so
+   nothing outside it ever resizes when offers come and go (S10 fixed layout). */
+.trades-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.trades-section > .panel-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.trade-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--trade-gold);
+  color: var(--on-accent);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  animation: trade-badge-pulse 1.6s ease-in-out 3;
+}
+
+@keyframes trade-badge-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--gold) 55%, transparent); }
+  50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--gold) 0%, transparent); }
+}
+
+.trade-card-incoming {
+  border-color: var(--trade-gold);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--gold) 25%, transparent);
+}
+
+.trade-card-mine {
+  border-style: dashed;
+}
+
+.trade-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.trade-card-title {
+  font-family: var(--font-heading);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.trade-expiry {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+/* S26: the two sides of a deal facing each other — proposer on the left, an exchange mark between. */
+.trade-sides {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: start;
+  gap: 3px;
+}
+
+.trade-exchange {
+  align-self: center;
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text-dim);
+}
+
+.trade-side {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 4px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--seat-color, var(--border));
+}
+
+.trade-side-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-family: var(--font-heading);
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.trade-party-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trade-party-verb {
+  flex-shrink: 0;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.trade-party-dot {
+  flex-shrink: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--seat-color, var(--text-dim));
+  box-shadow: 0 0 0 1.5px var(--surface-raised);
+}
+
+/* S26: a district as a card — the same card for choosing and for reading an offer. */
+.trade-district {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 4px 5px;
+  border-radius: 6px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--category-color, var(--border));
+  text-align: left;
+}
+
+button.trade-district {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.trade-district.is-choice:hover {
+  border-color: var(--accent-dim);
+  border-left-color: var(--category-color, var(--border));
+}
+
+.trade-district.is-selected {
+  outline: 2px solid var(--accent-fill);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--accent-fill) 10%, var(--surface-raised));
+}
+
+.trade-district:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.trade-district-name {
+  font-family: var(--font-heading);
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trade-district-meta {
+  font-family: var(--font-heading);
+  font-size: 10.5px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trade-district-hint {
+  margin-top: 2px;
+  font-family: var(--font-heading);
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.trade-district-hint.is-yours {
+  color: var(--gold-ink);
+}
+
+.trade-district-hint.is-theirs {
+  color: var(--danger);
+}
+
+.trade-cash {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.trade-cash.is-none {
+  font-weight: 400;
+  color: var(--text-dim);
+}
+
+/* S26: what the deal completes — the information that makes someone take or refuse it, so it is a solid chip. */
+.trade-completions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.trade-completion {
+  display: block;
+  margin: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-family: var(--font-heading);
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.trade-completion.is-yours {
+  background: var(--gold);
+  color: var(--on-accent);
+}
+
+.trade-completion.is-theirs {
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface-raised));
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, transparent);
+  color: var(--danger);
+}
+
+.trade-completion-none,
+.trade-wait-note,
+.trade-problem {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.trade-problem {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.trade-actions {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.trade-actions > .action-button {
+  flex: 1 1 0;
+}
+
+/* The activity bar's pinned offer line. */
+.activity-log .trade-alert {
+  flex-shrink: 0;
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: var(--trade-gold);
+  color: var(--on-accent);
+  font-weight: 700;
+}
+
+/* S13c: network progress in the left panel. */
+.network-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.network-progress-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.network-progress-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--category-color, var(--border));
+  background: var(--surface-raised);
+}
+
+.network-progress-count {
+  font-family: var(--font-heading);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.network-progress-missing,
+.network-progress-legend {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.network-progress-legend {
+  margin: 0;
+}
+
+/* S11: an incoming offer that can no longer be honoured — shown as expired, never accept-able. */
+.trade-card-expired {
+  border-style: dashed;
+  background: transparent;
+}
+
+.trade-card-expired .trade-card-row {
+  color: var(--text-dim);
+}
+
+.trade-expired-note,
+.trade-cleared-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.trade-expired-tag {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.trade-cleared-note {
+  padding: 6px 8px;
+  border-radius: 6px;
+  border-left: 2px solid var(--danger);
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* S26: the trade builder — no box of its own; it takes the height the action panel has left (see .action-panel >
+   .trade-form) and its two card lists scroll inside it, so it always fits. */
+.trade-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.trade-form-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.trade-form-head .panel-label {
+  margin: 0;
+}
+
+.trade-form-cancel {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--font-heading);
+  font-size: 12px;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.trade-form-cancel:hover {
+  color: var(--text);
+}
+
+.trade-with {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.trade-with-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-family: var(--font-heading);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.trade-with-option.is-selected {
+  border-color: var(--seat-color, var(--accent));
+  box-shadow: inset 0 0 0 1px var(--seat-color, var(--accent));
+}
+
+.trade-with-option:focus-visible,
+.trade-cash-tier:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.trade-builder {
+  flex: 1 1 auto;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.trade-side.is-builder {
+  min-height: 0;
+}
+
+.trade-choices {
+  flex: 1 1 auto;
+  min-height: 52px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px;
+}
+
+.trade-choices-empty {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+/* The four legal cash tiers, as one segmented control — never a free amount. */
+.trade-cash-tiers {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.trade-cash-tier {
+  min-width: 0;
+  padding: 5px 0;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  cursor: pointer;
+}
+
+.trade-cash-tier:first-child {
+  border-left: 0;
+}
+
+.trade-cash-tier.is-selected {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.trade-send {
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.action-panel > .trade-form {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* S26: an offer must never push the action panel past its height. With an offer showing, the develop list gives up
+   room first (it scrolls anyway); in the most crowded states the trades section itself scrolls — the S15 pattern for
+   several offers, now for one too. */
+/* With an offer showing, the develop list yields first (flex-shrink 100 vs 1 — shrinking is shared in proportion to
+   factor × size, so this leaves the offer card essentially untouched) down to S15's original floor; only then does the
+   trades section scroll. (Shrink factors summing below 1 absorb only that fraction of an overflow — hence not 0.x.) */
+.action-panel:has(.trade-card) .develop-section,
+.action-panel:has(.trade-card) .develop-section.is-long {
+  flex-shrink: 100;
+  min-height: 84px;
+}
+
+.action-panel > .trades-section {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Bottom bar: player strip + activity log                                 */
+/* ---------------------------------------------------------------------- */
+
+.activity-log {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-dim);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.activity-log .label {
+  font-family: var(--font-heading);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  opacity: 0.7;
+  flex-shrink: 0;
+}
+
+.log-entry {
+  animation: log-enter 400ms ease-out;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Lobby                                                                   */
+/* ---------------------------------------------------------------------- */
+
+.lobby-panel {
+  max-width: 560px;
+  margin: 40px auto;
+  background: var(--surface);
+  border: 3px solid var(--frame); /* S23a: the same forest-green frame as every panel */
+  box-shadow: var(--shadow-panel);
+  border-radius: 12px;
+  padding: 28px;
+}
+
+.lobby-roster {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lobby-roster li {
+  display: flex;
+  justify-content: space-between;
+  /* B1.8: `justify-content: space-between` alone only adds a gap when there's leftover container width — a real
+     narrow-viewport screenshot showed a long display name and its status text ("Player-705connected") running
+     together with no visible space at all. `gap` guarantees a minimum readable separation either way. */
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.lobby-roster .host-mark {
+  color: var(--accent);
+}
+
+.status-line {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-dim);
+  padding: 10px 24px;
+}
+
+.alert {
+  margin: 0 24px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  font-size: 13px;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Animation moments (restrained: 5 intended cues, no extras)              */
+/* ---------------------------------------------------------------------- */
+
+@keyframes value-flash {
+  0% {
+    transform: scale(1.08);
+    color: var(--text);
+  }
+  100% {
+    transform: scale(1);
+    color: var(--accent);
+  }
+}
+
+@keyframes card-acquire {
+  0% {
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes log-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes selected-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 1px var(--category-color, var(--accent)), 0 0 10px -3px var(--category-color, var(--accent));
+  }
+  50% {
+    box-shadow: 0 0 0 1px var(--category-color, var(--accent)), 0 0 18px -2px var(--category-color, var(--accent));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* ---------------------------------------------------------------------- */
+/* Compact-viewport adjustment (1280×720 target) — reduce spacing, never   */
+/* hierarchy: panels keep the same structure, just tighter.                */
+/* ---------------------------------------------------------------------- */
+
+@media (max-height: 760px) {
+  .main-layout {
+    gap: 12px;
+    padding: 12px 20px;
+  }
+
+  .panel {
+    padding: 12px;
+    gap: 10px;
+  }
+
+  .board-placeholder {
+    min-height: 320px;
+  }
+
+  .right-column {
+    gap: 12px;
+  }
+
+  .lobby-panel {
+    margin: 24px auto;
+  }
+}
+
+/* ====================================================================== */
+/* S15 — everything fits at 1280×800 and 1440×900 with no panel scrolling. */
+/* Only genuinely long lists (history, districts, develop rows) scroll,    */
+/* each inside its own area. Scoped to the two side panels.                */
+/* ====================================================================== */
+
+/* --- left panel ------------------------------------------------------- */
+.player-panel {
+  padding: 12px;
+  gap: 10px;
+}
+
+.player-panel .panel-label {
+  margin: 0;
+}
+
+.player-panel .hero-value {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.player-panel .hero-value-label,
+.player-panel .hero-value-number {
+  margin: 0;
+}
+
+.player-panel .hero-value-number.secondary {
+  font-size: 20px;
+}
+
+.player-panel .player-list {
+  flex-shrink: 0;
+  gap: 5px;
+}
+
+.player-panel .player-card,
+.player-panel .player-card:not(.is-self) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  column-gap: 8px;
+  row-gap: 0;
+  padding: 4px 10px; /* S24: tighter — the cards were tall and sparse */
+  line-height: 1.25;
+}
+
+.player-panel .player-card-head {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+}
+
+.player-panel .player-card-cash {
+  grid-column: 2;
+  grid-row: 1;
+  margin: 0;
+  font-size: 14px;
+}
+
+.player-panel .player-card.is-self .player-card-cash {
+  font-size: 16px;
+}
+
+.player-panel .player-card-meta {
+  grid-column: 1;
+  grid-row: 2;
+  margin: 0;
+}
+
+.player-panel .player-card-debt {
+  grid-column: 2;
+  grid-row: 2;
+  justify-self: end;
+  margin: 0;
+}
+
+.player-panel .network-progress {
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+.player-panel .network-progress-list {
+  gap: 4px;
+}
+
+.player-panel .network-progress-row {
+  padding: 5px 8px;
+  gap: 1px;
+}
+
+.network-progress-row.is-actionable {
+  cursor: pointer;
+}
+
+.network-progress-row.is-actionable:hover,
+.network-progress-row.is-actionable:focus-visible {
+  border-color: var(--trade-gold);
+  outline: none;
+}
+
+.network-progress-missing strong {
+  color: var(--text);
+  font-weight: 700;
+}
+
+.network-progress-row.is-complete .network-progress-count {
+  color: var(--accent);
+}
+
+.districts-section {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.player-panel .property-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  gap: 4px;
+}
+
+.player-panel .property-card {
+  flex-shrink: 0;
+  padding: 5px 8px;
+  gap: 8px;
+}
+
+.player-panel .property-body {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.player-panel .property-name {
+  flex-shrink: 0;
+}
+
+.player-panel .property-meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- action panel ----------------------------------------------------- */
+.action-panel {
+  padding: 12px;
+  gap: 8px;
+}
+
+.action-panel > * {
+  flex-shrink: 0;
+}
+
+.action-panel .turn-banner {
+  padding: 7px 10px;
+  font-size: 13px;
+}
+
+.action-panel .waiting-note {
+  margin: 0;
+}
+
+.action-panel .roll-dice-button {
+  padding: 12px 14px;
+}
+
+.action-panel .context-card {
+  padding: 8px 10px;
+}
+
+.action-panel .context-card-price,
+.action-panel .context-card-owner,
+.action-panel .context-card-cost {
+  margin-top: 4px;
+}
+
+.action-panel .context-card-owner,
+.action-panel .context-card-cost {
+  padding-top: 4px;
+}
+
+/* The one-line "Landed on" strip. */
+.context-card.is-compact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 8px;
+  row-gap: 2px;
+  padding: 6px 10px;
+}
+
+.context-card.is-compact .context-card-label,
+.context-card.is-compact .context-card-meta {
+  margin: 0;
+}
+
+.context-card-owner-inline {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+/* Develop: takes whatever height is left, scrolls inside itself, says how many rows are below. */
+.action-panel .develop-section {
+  flex: 0 1 auto;
+  min-height: 84px;
+  position: relative;
+  padding-top: 8px;
+  gap: 4px;
+}
+
+.action-panel .develop-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 320px;
+  gap: 4px;
+}
+
+.action-panel .develop-row {
+  padding: 5px 8px 5px 10px;
+  gap: 1px;
+}
+
+.action-panel .develop-name {
+  font-size: 13px;
+}
+
+.action-panel .develop-cost {
+  min-width: 56px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+/* The reason for a disabled row covers its detail line on hover — revealing it never changes the row's height. */
+.action-panel .develop-reason {
+  position: absolute;
+  left: 10px;
+  right: 8px;
+  bottom: 5px;
+  background: var(--surface-raised);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.develop-more {
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  transform: translateX(-50%);
+  padding: 2px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-dim);
+  background: var(--surface);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  box-shadow: 0 -8px 14px rgba(10, 24, 19, 0.3);
+}
+
+.develop-more:hover,
+.develop-more:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+/* Paired actions side by side (Buy | Decline, Propose | End turn); long rescue labels take a full row. */
+.action-panel > .action-group {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.action-panel > .action-group > .action-button {
+  flex: 1 1 110px;
+  min-width: 0;
+  padding: 8px 10px;
+  font-size: 13px;
+  /* S23a: sentence case in the action row — Nunito's capitals are wider than Space Grotesk's, and "⇄ PROPOSE TRADE"
+     no longer fit beside the Buy button (it overflowed; "BUY DISTRICT" wrapped). Friendlier, too. */
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 700;
+}
+
+.action-panel > .action-group > .buy-property-button {
+  flex: 2 1 150px;
+}
+
+.action-panel > .action-group > .empty-note {
+  flex-basis: 100%;
+}
+
+/* Trades, tighter. */
+.action-panel .trades-section {
+  gap: 4px;
+}
+
+.action-panel .trade-card {
+  padding: 8px;
+  gap: 6px;
+}
+
+.action-panel .trade-actions > .action-button {
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+/* An offer that can't be answered yet (auction / obligation): title, a one-line summary, and why. */
+.trade-card-incoming.is-waiting .trade-sides,
+.trade-card-incoming.is-waiting .trade-completions,
+.trade-card-incoming.is-waiting .trade-completion-none {
+  display: none;
+}
+
+.trade-brief {
+  order: 1;
+  margin: 0;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.trade-card-incoming.is-waiting .trade-wait-note {
+  order: 2;
+}
+
+.trades-summary {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px dashed var(--trade-gold);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+/* Auction bid: steps in one row, exact amount + submit in the next. */
+.action-panel .auction-bid {
+  padding: 8px 10px;
+  gap: 6px;
+}
+
+.auction-bid-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.auction-bid-range {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.auction-bid-steps {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.auction-bid-steps .auction-bid-step {
+  width: auto;
+  height: 28px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.auction-bid-step:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.auction-bid-exact {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 0;
+  min-width: 0;
+  font-family: var(--font-mono);
+  color: var(--text-dim);
+}
+
+.auction-bid-submit {
+  flex: 1 1 0;
+  padding: 7px 10px;
+}
+
+/* S15: offer cards — the two sides stacked, each on one line where it fits; expiry on one line. */
+.action-panel .trade-card-head {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+
+.action-panel .trade-expiry {
+  font-family: var(--font-heading);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* S26: S15's stacked one-line sides are gone — the two sides now face each other (see .trade-sides). */
+
+.action-panel .trade-completion,
+.action-panel .trade-completion-none {
+  font-size: 11.5px;
+}
+
+/* S15: the "N more" cue sits in its own reserved strip under the list — it never covers a row. */
+.action-panel .develop-section {
+  padding-bottom: 22px;
+}
+
+.action-panel .develop-more {
+  bottom: 0;
+  box-shadow: none;
+}
+
+.action-panel .turn-banner {
+  padding: 5px 10px;
+}
+
+.action-panel .trades-section > .panel-label {
+  margin: 0;
+}
+
+.action-panel .trade-card {
+  padding: 5px 7px;
+  gap: 4px; /* S26: a little tighter, so an offer fits beside the develop list without scrolling */
+}
+
+.action-panel .trade-actions > .action-button {
+  padding: 5px 10px;
+}
+
+.action-panel .develop-section > .panel-label {
+  margin: 0;
+}
+
+.action-panel > .action-group > .propose-trade-button {
+  justify-content: center;
+  white-space: nowrap;
+}
+
+/* S15: the history rail — tighter so its five entries fit in the smaller share. */
+.history-rail {
+  padding: 10px 12px;
+}
+
+.history-rail > .panel-label {
+  margin: 0 0 2px;
+}
+
+.history-rail-entry {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+/* S15: two or more offers share one scroll area, capped at about half the panel and never squeezed below a card's
+   height — it scrolls inside rather than push the rest of the panel out of view. */
+.action-panel .trades-section.is-multi {
+  flex: 0 1 auto;
+  min-height: 96px;
+  max-height: 46%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.action-panel .trades-section.is-multi > .panel-label {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+  padding-bottom: 2px;
+}
+
+/* S15: a long develop list always keeps at least two rows visible. */
+.action-panel .develop-section.is-long {
+  min-height: 128px;
+}
+
+.action-panel .develop-row {
+  padding: 4px 8px 4px 10px;
+}
+
+.action-panel {
+  gap: 6px;
+}
+
+.context-card.is-compact {
+  padding: 5px 10px;
+}
+
+/* S15: your own offer, while it can't be acted on (auction / obligation), shrinks like an incoming one. */
+.trade-card-mine.is-waiting .trade-sides,
+.trade-card-mine.is-waiting .trade-completions,
+.trade-card-mine.is-waiting .trade-completion-none {
+  display: none;
+}
+
+/* S26: your own offer is compact by default (you built it) — a one-line summary; "Details" opens the two sides. */
+.trade-card-mine.is-compact .trade-sides {
+  display: none;
+}
+
+.trade-details-toggle {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--font-heading);
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
+  justify-self: start;
+  align-self: flex-start;
+}
+
+/* S15: one line per history entry (full text on hover), so all five keep fitting in the rail. */
+.history-rail-text {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ====================================================================== */
+/* S17 — moments: mute, rent travel, cap split, match-end reveal.          */
+/* Overlays and in-place states only — nothing here changes the layout.    */
+/* ====================================================================== */
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mute-toggle {
+  width: 28px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.mute-toggle:hover,
+.mute-toggle:focus-visible {
+  border-color: var(--accent-dim);
+  outline: none;
+}
+
+.mute-toggle.is-muted {
+  opacity: 0.7;
+}
+
+/* Rent travelling from the payer's card to the owner's (fixed overlay, ≤ 600 ms). */
+.payment-flight {
+  position: fixed;
+  z-index: 50;
+  pointer-events: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--trade-gold);
+  color: var(--on-accent);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 4px 14px rgba(10, 24, 19, 0.3);
+  transition: transform 550ms cubic-bezier(0.45, 0, 0.25, 1);
+}
+
+/* "Paid ₡80 · ₡163 to debt" — the split the 25% cap creates, under the payment banner. */
+.yield-banner-split {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.yield-banner-cap {
+  font-weight: 400;
+  color: var(--text-dim);
+}
+
+/* Match end: rows keep their space while hidden, then appear last-to-first; the winner is emphasised. */
+.result-entry.is-pending {
+  visibility: hidden;
+}
+
+.result-entry.is-revealed {
+  animation: result-reveal 320ms ease-out;
+}
+
+.result-entry.is-winner.is-revealed {
+  border-color: var(--trade-gold);
+  box-shadow: 0 0 0 1px var(--trade-gold), 0 0 22px -6px var(--trade-gold);
+  animation: result-crown 600ms cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+@keyframes result-reveal {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes result-crown {
+  0% { opacity: 0; transform: scale(0.92); }
+  60% { opacity: 1; transform: scale(1.04); }
+  100% { transform: scale(1); }
+}
+
+.result-panel {
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .payment-flight { transition: none; }
+  .result-entry.is-revealed,
+  .result-entry.is-winner.is-revealed { animation: none; }
+}
+
+/* ====================================================================== */
+/* S18 — money toasts and the way back to the main menu.                   */
+/* ====================================================================== */
+
+/* Below the top bar, centred, over everything — a fixed overlay, so nothing in the layout moves. */
+.money-toasts {
+  position: fixed;
+  top: 52px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.money-toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-family: var(--font-heading);
+  font-size: 14px;
+  font-weight: 700;
+  box-shadow: 0 6px 18px rgba(10, 24, 19, 0.3);
+  cursor: pointer;
+  animation: toast-in 220ms ease-out;
+}
+
+.money-toast.is-gain {
+  border-color: var(--accent);
+}
+
+.money-toast.is-gain .money-toast-text {
+  color: var(--accent);
+}
+
+.money-toast.is-loss {
+  border-color: var(--danger);
+}
+
+.money-toast-detail {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-dim);
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .money-toast { animation: none; }
+}
+
+.back-to-lobby {
+  justify-content: center;
+  margin-top: auto;
+}
+
+.app-shell > .back-to-lobby {
+  align-self: center;
+  margin: 12px auto;
+}
+
+/* ====================================================================== */
+/* S18b — the live, ascending auction: current bid, holder, the clock.    */
+/* ====================================================================== */
+
+.auction-live {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.auction-live.standing-winning {
+  border-color: var(--accent-dim);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.auction-live.standing-outbid {
+  border-color: var(--low-time);
+  box-shadow: inset 3px 0 0 var(--low-time);
+}
+
+.auction-live-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.auction-live-clock {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.auction-live.is-urgent .auction-live-clock {
+  color: var(--low-time);
+  animation: timer-low-pulse 0.6s ease-in-out infinite;
+}
+
+/* The clock as a draining bar — one CSS animation per armed deadline (keyed by its end time), so every bid refills it. */
+.auction-live-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.auction-live-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left center;
+  animation-name: auction-drain;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
+}
+
+.auction-live.is-urgent .auction-live-bar > span {
+  background: var(--low-time);
+}
+
+@keyframes auction-drain {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+.auction-live-high {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.auction-live-amount {
+  font-family: var(--font-mono);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.auction-live-amount.is-none {
+  font-family: var(--font-heading);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-dim);
+}
+
+.auction-live-high.is-bumped .auction-live-amount {
+  animation: auction-bump 0.45s ease-out;
+}
+
+@keyframes auction-bump {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.12); color: var(--accent); }
+  100% { transform: scale(1); }
+}
+
+.auction-live-holder {
+  font-family: var(--font-heading);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--seat-accent, var(--text-dim));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.auction-live-standing {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.auction-live.standing-winning .auction-live-standing {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.auction-live.standing-outbid .auction-live-standing {
+  color: var(--low-time);
+  font-weight: 600;
+}
+
+.auction-live-bidders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.auction-live-bidder {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--seat-accent, var(--border));
+  color: var(--text);
+}
+
+.auction-live-bidder.is-high {
+  background: var(--seat-fill, var(--seat-accent, var(--surface))); /* S25: the stable seat fill under white text */
+  color: var(--on-seat);
+  font-weight: 600;
+}
+
+.auction-live-bidder.is-out {
+  color: var(--text-dim); /* S23a: out = struck through and dashed, not faded (0.35 opacity fell to ~1.9:1) */
+  text-decoration: line-through;
+  border-style: dashed;
+}
+
+/* The price just rose: the Bid button briefly ignores clicks (BID_CHANGE_GUARD_MS) — shown, not hidden. */
+.auction-bid-submit.is-guarded {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auction-live.is-urgent .auction-live-clock,
+  .auction-live-high.is-bumped .auction-live-amount { animation: none; }
+  /* The seconds count still runs; the bar stays full rather than moving. */
+  .auction-live-bar > span { animation: none; }
+}
+
+/* ====================================================================== */
+/* S25 — the theme switch (top bar, beside mute): Light · Dark · System.   */
+/* ====================================================================== */
+
+.theme-switch {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.theme-switch-option {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--font-heading);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 4px 9px;
+  cursor: pointer;
+}
+
+.theme-switch-option:hover {
+  color: var(--text);
+}
+
+.theme-switch-option.is-selected {
+  background: var(--text);
+  color: var(--forest-deep);
+}
+
+.theme-switch-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* ====================================================================== */
+/* S29 — Quick match on the landing screen, and the rules card.           */
+/* ====================================================================== */
+
+.lobby-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.quick-match {
+  margin: 14px 0 22px;
+}
+
+.lobby-pitch {
+  margin: 0 0 12px;
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+/* The landing screen's one prominent route: a full-width, larger primary button. */
+.action-button.quick-match-button {
+  width: 100%;
+  padding: 16px 20px;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.action-button.quick-match-button .value {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.lobby-subhead {
+  margin: 0 0 6px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+  font-family: var(--font-heading);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+/* The "?" — same footprint as the mute toggle in the top bar; a little larger in the lobby header. */
+.rules-toggle {
+  width: 28px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-family: var(--font-heading);
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.lobby-head .rules-toggle {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  font-size: 18px;
+}
+
+.rules-toggle:hover,
+.rules-toggle:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.rules-toggle:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+/* A fixed overlay over everything (above the money toasts); nothing in the layout moves. */
+.rules-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(8, 18, 14, 0.62);
+}
+
+.rules-card {
+  width: min(940px, 100%);
+  max-height: 100%;
+  overflow-y: auto; /* only ever a fallback for small windows — at 1280×800 it fits without scrolling */
+  background: var(--surface);
+  color: var(--text);
+  border: 3px solid var(--frame);
+  border-radius: 12px;
+  box-shadow: var(--shadow-panel);
+  padding: 20px 24px 18px;
+}
+
+.rules-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.rules-head h2 {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.rules-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.rules-close:hover,
+.rules-close:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.rules-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 14px;
+}
+
+.rules-section {
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 14px;
+}
+
+.rules-section h3 {
+  margin: 0 0 4px;
+  font-family: var(--font-heading);
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.rules-section p {
+  margin: 0 0 4px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.rules-section p:last-child {
+  margin-bottom: 0;
+}
+
+/* Networks — the main way to win: the one emphasised section. */
+.rules-section.is-key {
+  border: 2px solid var(--accent-fill);
+}
+
+.rules-section.is-key h3 {
+  color: var(--accent);
+}
+
+.rules-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+.rules-foot .action-button {
+  min-width: 140px;
+  justify-content: center;
+}
+
+/* ====================================================================== */
+/* S30 — Play again: the rematch on the results screen.                    */
+/* ====================================================================== */
+
+.rematch {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto; /* with the back button, at the foot of the results panel */
+}
+
+.rematch + .back-to-lobby {
+  margin-top: 8px;
+}
+
+.action-button.play-again {
+  justify-content: space-between;
+}
+
+.rematch-status {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* Two columns of compact seats, so the S15 fit holds: the results panel never scrolls. */
+.rematch-seats {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+
+.rematch-seats li {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.rematch-name {
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rematch-note {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.rematch-seats li.is-coming .rematch-note {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.rematch-seats li.is-replaced {
+  background: transparent;
+  border-style: dashed;
+}
+
+/* While a rematch is open the standings go compact (one line each — the district counts are on the player cards),
+   making room for who is coming without the panel scrolling (S15). */
+.result-panel.has-rematch .result-list {
+  gap: 4px;
+}
+
+.result-panel.has-rematch .result-entry {
+  padding: 5px 10px;
+}
+
+.result-panel.has-rematch .result-meta {
+  display: none;
+}
+
+.result-panel.has-rematch .action-button {
+  padding-top: 7px;
+  padding-bottom: 7px;
+}

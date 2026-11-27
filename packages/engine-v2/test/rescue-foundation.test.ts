@@ -12,11 +12,6 @@ import { own, pledge, started } from './helpers.ts';
 
 const DISTRICT_INDICES = BOARD.filter((t) => t.kind === 'district').map((t) => t.index);
 
-test('active defaults to true for every player', () => {
-  const s = started();
-  for (const p of s.players) assert.equal(p.active, true, p.id);
-});
-
 test('debt defaults to 0 for every player', () => {
   const s = started();
   for (const p of s.players) assert.equal(p.debt, 0, p.id);

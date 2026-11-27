@@ -1,4 +1,4 @@
-/** Unit tests for the viewToState adapter (Phase 4 Slice 2, adapter A). */
+/** Unit tests for the viewToState adapter (Phase 4 Slice 2, adapter A). Rewritten for Stage 4 (engine-v2 migration) against the real v2 ClientPlayerView. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -9,11 +9,13 @@ import { viewToState } from '../src/adapters/index.ts';
 
 const REAL_SEED = 424_242;
 
-/** What the server's projectForClient does (K-B2): strip config.seed. Reimplemented locally so this test never imports apps/server. */
+/** What the server's projectForClient actually does (Stage 3): strip `rng` AND `config.seed`. Reimplemented locally so this test never imports apps/server. */
 function toClientView(view: PlayerView): ClientPlayerView {
-  const { seed: _seed, ...config } = view.state.config;
+  const { rng: _rng, config, ...rest } = view.state;
+  void _rng;
+  const { seed: _seed, ...safeConfig } = config;
   void _seed;
-  return { ...view, state: { ...view.state, config } };
+  return { ...view, state: { ...rest, config: safeConfig } };
 }
 
 function startedState(): GameState {
@@ -43,16 +45,18 @@ test('viewToState: normal projection produces a GameState-shaped object usable b
   assert.deepEqual(result.state.players, view.state.players);
   assert.deepEqual(result.state.board, view.state.board);
   assert.deepEqual(result.state.ownership, view.state.ownership);
+  assert.deepEqual(result.state.pendingTrades, view.state.pendingTrades);
   assert.deepEqual(result.state.eventLog, view.state.eventLog);
   // Structurally usable by an engine helper requiring a full GameState.
   assert.doesNotThrow(() => legalCommands(result.state, viewer));
 });
 
-test('viewToState: never exposes the real seed, and marks it as fabricated', () => {
+test('viewToState: never exposes the real seed, and marks both rng and config.seed as fabricated', () => {
   const state = startedState();
   const view = toClientView(projectForPlayer(state, 'p1'));
 
   assert.ok(!('seed' in view.state.config), 'the fixture itself must not carry the seed (sanity check on toClientView)');
+  assert.ok(!('rng' in view.state), 'the fixture itself must not carry rng (sanity check on toClientView)');
 
   const result = viewToState(view);
   assert.equal(result.state.config.seed, 0, 'the placeholder seed is used');
@@ -63,35 +67,36 @@ test('viewToState: never exposes the real seed, and marks it as fabricated', () 
   assert.ok(!JSON.stringify(result).includes(String(REAL_SEED)), 'the real seed value never appears anywhere in the output');
 });
 
-test('viewToState: reconstructs auction.bids from myBid (only the viewer\'s own bid is ever known)', () => {
+test('viewToState: S18b — an auction phase keeps the real, public bids map unchanged (nothing fabricated) and drops myBid', () => {
   const state = startedState();
   const base = toClientView(projectForPlayer(state, 'p1'));
-  const withBid: ClientPlayerView = {
+  const withBids: ClientPlayerView = {
     ...base,
     state: {
       ...base.state,
-      phase: { kind: 'auction', returnTo: 'p1', resumeStep: { kind: 'actions', upgradesThisTurn: 0, exchangeDiscount: false, pulseRelayAvailable: false } },
-      auction: { tileIndex: 3, openedBy: 'p1', origin: 'decline', eligible: ['p1', 'p2'], minimumBid: 50, myBid: 75 },
+      phase: { kind: 'auction', tileIndex: 3, eligible: ['p1', 'p2'], minimumBid: 50, bids: { p1: 75, p2: 90 }, passed: [], queue: [], returnTo: { kind: 'resumeActions', player: 'p1', developmentsThisTurn: 0 }, myBid: 75 },
     },
   };
 
-  const result = viewToState(withBid);
-  assert.deepEqual(result.state.auction, { tileIndex: 3, openedBy: 'p1', origin: 'decline', eligible: ['p1', 'p2'], minimumBid: 50, bids: { p1: 75 } });
-  assert.ok(result.fabricated.includes('auction.bids'));
-
-  const withoutBid: ClientPlayerView = { ...withBid, state: { ...withBid.state, auction: { ...withBid.state.auction!, myBid: null } } };
-  const result2 = viewToState(withoutBid);
-  assert.deepEqual(result2.state.auction, { tileIndex: 3, openedBy: 'p1', origin: 'decline', eligible: ['p1', 'p2'], minimumBid: 50, bids: {} });
+  const result = viewToState(withBids);
+  assert.ok(result.state.phase.kind === 'auction');
+  if (result.state.phase.kind === 'auction') {
+    assert.deepEqual(result.state.phase.bids, { p1: 75, p2: 90 }, 'every player\'s bid is public');
+    assert.equal(result.state.phase.tileIndex, 3);
+    assert.equal(result.state.phase.minimumBid, 50);
+    assert.ok(!('myBid' in result.state.phase));
+  }
+  assert.deepEqual([...result.fabricated].sort(), ['config.seed', 'rng']);
 });
 
-test('viewToState: no auction present maps to a null auction, no fabricated bids entry', () => {
+test('viewToState: a non-auction phase is passed through unchanged', () => {
   const state = startedState();
   const view = toClientView(projectForPlayer(state, 'p1'));
-  assert.equal(view.state.auction, null);
+  assert.equal(view.state.phase.kind, 'turn');
 
   const result = viewToState(view);
-  assert.equal(result.state.auction, null);
-  assert.ok(!result.fabricated.includes('auction.bids'));
+  assert.equal(result.state.phase.kind, 'turn');
+  assert.deepEqual([...result.fabricated].sort(), ['config.seed', 'rng']);
 });
 
 test('viewToState: does not mutate its input', () => {

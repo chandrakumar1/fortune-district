@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@colyseus/sdk": "0.18.2",
-    "@fortune-district/engine": "0.1.0",
+    "@fortune-district/engine-v2": "0.1.0",
     "@fortune-district/protocol": "0.1.0",
     "phaser": "4.2.1",
     "react": "19.3.0",

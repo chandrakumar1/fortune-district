@@ -7,13 +7,15 @@
  * — see README.md for exactly what is and is not implemented.
  */
 
-import { auctionFullyResolved, closeAuction, openAuction, passBid, submitBid } from './auction.ts';
+import { closeAuction, highestBid, nextMinimumBid, openAuction, passBid, submitBid } from './auction.ts';
 import { BOARD } from './board.ts';
 import { cancelTrade, proposeTrade, resolveTrade, validateTradeOffer } from './trade.ts';
 import { DEVELOPMENTS_PER_TURN, EMERGENCY_CREDIT_MAX_DRAWN, MAX_PLAYERS, MIN_PLAYERS, STARTING_CASH } from './constants.ts';
 import type { DevelopmentLevel } from './constants.ts';
 import {
+  applyRescueCash,
   canDevelop,
+  closeOrContinueObligation,
   developmentCostFor,
   districtAt,
   emergencyCreditDebtFor,
@@ -23,12 +25,14 @@ import {
   pledgeRecoveryCostFor,
   pledgeValueFor,
   playerOf,
+  recordShortfallAsDebt,
+  rescueDistrictOptions,
   toDraft,
 } from './internal.ts';
-import type { Draft, MutablePlayer } from './internal.ts';
+import type { Draft } from './internal.ts';
 import { createRng, shuffle } from './rng.ts';
-import { endTurn, moveAndResolve, nextActiveSeat, startTurn } from './turn.ts';
-import type { Actor, ApplyResult, Command, Credits, GameState, MatchConfig, PlayerId, RuleViolationCode, TileIndex } from './types.ts';
+import { endTurn, moveAndResolve, startTurn } from './turn.ts';
+import type { Actor, ApplyResult, Command, GameState, MatchConfig, RuleViolationCode, TileIndex } from './types.ts';
 
 // ---------------------------------------------------------------------------
 // createInitialState
@@ -43,6 +47,8 @@ export function createInitialState(config: MatchConfig): GameState {
     matchId: config.matchId,
     config,
     rng: createRng(config.seed),
+    round: 1, // Restored founding pillar (product decision, v0.2 restoration pass) — see types.ts's GameState.round.
+    turnInRound: 0,
     phase: { kind: 'lobby' },
     board: BOARD,
     players: config.players.map((p, i) => ({
@@ -51,14 +57,15 @@ export function createInitialState(config: MatchConfig): GameState {
       displayName: p.displayName,
       cash: STARTING_CASH,
       position: 0,
-      active: true, // PROPOSED/TEMPORARY foundational state (Phase C1) — see types.ts's PlayerState.active.
-      debt: 0, // PROPOSED/TEMPORARY foundational state (Phase C1) — see types.ts's PlayerState.debt.
+      debt: 0,
+      emergencyCreditUsedThisMatch: false,
     })),
     ownership: {},
     development: {},
     developmentSpend: {},
     pledged,
-    pendingTrade: null,
+    pendingTrades: {},
+    cityPulse: { active: null, next: null }, // S27b: nothing until the round-4 event is telegraphed at the start of round 3
     eventLog: [],
     nextSeq: 0,
   };
@@ -93,11 +100,13 @@ export function applyCommand(state: GameState, command: Command): ApplyResult {
       return pledgeCommand(state, command);
     case 'DRAW_EMERGENCY_CREDIT':
       return emergencyCreditCommand(state, command);
-    case 'DECLARE_BANKRUPTCY':
-      return bankruptcyCommand(state, command);
+    case 'LAPSE_OBLIGATION':
+      return lapseObligationCommand(state, command);
     case 'SUBMIT_BID':
     case 'PASS_BID':
       return auctionCommand(state, command);
+    case 'CLOSE_AUCTION':
+      return closeAuctionCommand(state, command);
     case 'PROPOSE_TRADE':
     case 'ACCEPT_TRADE':
     case 'CANCEL_TRADE':
@@ -161,7 +170,7 @@ function turnCommand(state: GameState, command: Command): ApplyResult {
       emit(d, { type: 'DISTRICT_DECLINED', player: active, tileIndex: command.tileIndex });
       // §25.2/§25.8, Phase C10: decline (explicit, or unaffordable — both
       // funnel through this one command) sends the district to an
-      // IMMEDIATE sealed-bid auction, reusing the exact same mechanism
+      // IMMEDIATE ascending auction (S18b), reusing the exact same mechanism
       // bankruptcy's release already uses. Unlike bankruptcy, the
       // declining player's own turn is still open — it resumes directly at
       // 'actions' once the auction resolves, with no new roll and no new
@@ -219,46 +228,6 @@ function turnCommand(state: GameState, command: Command): ApplyResult {
 }
 
 /**
- * Refunds `refund` ₡ to the payer's cash, then immediately re-applies as
- * much of it as possible toward the outstanding obligation — mirrors §25.6
- * step 1 ("cash") being re-checked after every rescue step, whichever step
- * produced the refund. Any amount beyond what's still owed stays as the
- * payer's ordinary free cash. Shared by LIQUIDATE_DEVELOPMENT and
- * PLEDGE_DISTRICT (which is itself made of a variable number of these
- * steps: zero or more auto-liquidations, then the pledge proceeds).
- */
-function applyRescueCash(payerMut: MutablePlayer, owedToMut: MutablePlayer, refund: Credits, amountRemaining: Credits): { applied: Credits; remaining: Credits } {
-  payerMut.cash += refund;
-  const applied = Math.min(payerMut.cash, amountRemaining);
-  payerMut.cash -= applied;
-  owedToMut.cash += applied;
-  return { applied, remaining: amountRemaining - applied };
-}
-
-/**
- * Every currently-legal LIQUIDATE_DEVELOPMENT / PLEDGE_DISTRICT command for
- * `payer` — the same district scan `legalCommands` needs for its strict
- * rescue-order listing (§25.6: cash → liquidate → pledge → credit →
- * bankruptcy), and that DRAW_EMERGENCY_CREDIT's own validation needs to
- * confirm both are genuinely exhausted before credit is a "last resort."
- * Shared so the two never drift out of sync.
- */
-function rescueDistrictOptions(
-  state: GameState,
-  payer: PlayerId,
-): { liquidations: Extract<Command, { type: 'LIQUIDATE_DEVELOPMENT' }>[]; pledges: Extract<Command, { type: 'PLEDGE_DISTRICT' }>[] } {
-  const liquidations: Extract<Command, { type: 'LIQUIDATE_DEVELOPMENT' }>[] = [];
-  const pledges: Extract<Command, { type: 'PLEDGE_DISTRICT' }>[] = [];
-  for (const tile of state.board) {
-    if (tile.kind !== 'district' || state.ownership[tile.index] !== payer) continue;
-    const level = (state.development[tile.index] ?? 0) as DevelopmentLevel;
-    if (level > 0) liquidations.push({ type: 'LIQUIDATE_DEVELOPMENT', by: payer, tileIndex: tile.index });
-    if (!state.pledged[tile.index]) pledges.push({ type: 'PLEDGE_DISTRICT', by: payer, tileIndex: tile.index });
-  }
-  return { liquidations, pledges };
-}
-
-/**
  * §25.6 step 2, Phase C2. Removes exactly one development level from a
  * district the payer owns and runs its refund through applyRescueCash. Does
  * not touch `step.developmentsThisTurn` — this phase has no `TurnStep` at
@@ -285,12 +254,7 @@ function obligationCommand(state: GameState, command: Extract<Command, { type: '
   const { applied, remaining: stillOwed } = applyRescueCash(playerOf(d, payer), playerOf(d, owedTo), refund, amountRemaining);
   emit(d, { type: 'DEVELOPMENT_LIQUIDATED', player: payer, tileIndex: command.tileIndex, level: newLevel, refund, appliedToObligation: applied });
 
-  if (stillOwed > 0) {
-    d.phase = { kind: 'obligation', payer, owedTo, tileIndex: originTileIndex, amountRemaining: stillOwed, emergencyCreditUsed };
-  } else {
-    emit(d, { type: 'OBLIGATION_SETTLED', payer, owedTo, tileIndex: originTileIndex });
-    d.phase = { kind: 'turn', activePlayer: payer, step: { kind: 'actions', developmentsThisTurn: 0 } };
-  }
+  closeOrContinueObligation(d, payer, owedTo, originTileIndex, stillOwed, emergencyCreditUsed);
   return ok(d);
 }
 
@@ -305,7 +269,7 @@ function obligationCommand(state: GameState, command: Extract<Command, { type: '
  * `step.developmentsThisTurn` — there is no `TurnStep` in this phase.
  *
  * Rescue-order enforcement (hardening pass, §25.6: cash → liquidate →
- * pledge → credit → bankruptcy): rejected while the payer has a legal
+ * pledge → credit → persistent debt, restored founding pillars): rejected while the payer has a legal
  * LIQUIDATE_DEVELOPMENT option on some district OTHER than this pledge's own
  * target. The target's own development is deliberately excluded from that
  * check — pledging a still-developed district auto-liquidates it right here
@@ -353,33 +317,56 @@ function pledgeCommand(state: GameState, command: Extract<Command, { type: 'PLED
   amountRemaining = pledgeStep.remaining;
   emit(d, { type: 'DISTRICT_PLEDGED', player: payer, tileIndex: command.tileIndex, pledgeValue, appliedToObligation: pledgeStep.applied });
 
-  if (amountRemaining > 0) {
-    d.phase = { kind: 'obligation', payer, owedTo, tileIndex: originTileIndex, amountRemaining, emergencyCreditUsed };
-  } else {
-    emit(d, { type: 'OBLIGATION_SETTLED', payer, owedTo, tileIndex: originTileIndex });
-    d.phase = { kind: 'turn', activePlayer: payer, step: { kind: 'actions', developmentsThisTurn: 0 } };
-  }
+  closeOrContinueObligation(d, payer, owedTo, originTileIndex, amountRemaining, emergencyCreditUsed);
   return ok(d);
 }
 
 /**
- * §25.6 step 4, Phase C5. The final rescue action before bankruptcy
- * (§25.6 step 5, Phase C6 — see `bankruptcyCommand` below). Only legal once the payer has genuinely
- * exhausted LIQUIDATE_DEVELOPMENT and PLEDGE_DISTRICT (rescueDistrictOptions
- * both empty) and hasn't already drawn credit for this crisis. Draws exactly
- * `min(EMERGENCY_CREDIT_MAX_DRAWN, amountRemaining)` — never more than the
- * facility's cap, never more than what's actually owed, so (unlike
- * liquidation/pledge) this can never overshoot the obligation. Debt is 110%
- * of whatever was actually drawn (emergencyCreditDebtFor), not a flat 550 —
- * a partial draw owes proportionally less. No repayment mechanism exists in
- * this slice (see README.md); `debt` only ever grows here.
+ * §25.6 step 4, Phase C5/C13. The final VOLUNTARY rescue option (restored
+ * founding pillars, product decision, v0.2 restoration pass — see
+ * `closeOrContinueObligation` in internal.ts for what happens once this,
+ * too, is unavailable). Only legal once the payer has genuinely exhausted
+ * LIQUIDATE_DEVELOPMENT and PLEDGE_DISTRICT (rescueDistrictOptions both
+ * empty) and `phase.
+ * emergencyCreditUsed` is still `false`. That phase-local flag is set
+ * `true` for the rest of THIS crisis the moment a draw succeeds (below),
+ * but it can also already be `true` from the very start of a crisis: a
+ * newly-opened obligation seeds it from `PlayerState.
+ * emergencyCreditUsedThisMatch` (turn.ts's `resolveLanding`), so a player
+ * who drew credit earlier in the match starts every later crisis with it
+ * unavailable too — emergency credit is usable at most once per match, not
+ * once per crisis (resolves OQ-25). Draws exactly `min(EMERGENCY_CREDIT_
+ * MAX_DRAWN, amountRemaining)` — never more than the facility's cap, never
+ * more than what's actually owed, so (unlike liquidation/pledge) this can
+ * never overshoot the obligation. Debt is 110% of whatever was actually
+ * drawn (emergencyCreditDebtFor), not a flat 550 — a partial draw owes
+ * proportionally less. No repayment mechanism exists in this slice (see
+ * README.md); `debt` only ever grows here.
  */
+/**
+ * S9b: host-only. The unpaid remainder of the pending obligation becomes persistent debt and the obligation closes —
+ * the same outcome the engine already reaches on its own once no rescue option remains (`recordShortfallAsDebt`),
+ * applied here whether or not rescue options remain. Never liquidates, pledges or draws credit.
+ */
+function lapseObligationCommand(state: GameState, command: Extract<Command, { type: 'LAPSE_OBLIGATION' }>): ApplyResult {
+  if (command.by !== 'host') return fail('NOT_YOUR_TURN', 'Only the host may lapse an obligation.', command);
+  if (state.phase.kind !== 'obligation') return fail('WRONG_PHASE', 'No obligation is pending.', command);
+  const { payer, owedTo, tileIndex: originTileIndex, amountRemaining } = state.phase;
+  const d = toDraft(state);
+  recordShortfallAsDebt(d, payer, owedTo, originTileIndex, amountRemaining);
+  return ok(d);
+}
+
 function emergencyCreditCommand(state: GameState, command: Extract<Command, { type: 'DRAW_EMERGENCY_CREDIT' }>): ApplyResult {
   if (state.phase.kind !== 'obligation') return fail('WRONG_PHASE', 'No obligation is pending.', command);
   const { payer, owedTo, tileIndex: originTileIndex, amountRemaining } = state.phase;
   if (command.by !== payer) return fail('NOT_YOUR_TURN', `Only ${payer} may resolve this obligation.`, command);
   if (state.phase.emergencyCreditUsed) {
-    return fail('EMERGENCY_CREDIT_NOT_ALLOWED', 'Emergency credit has already been drawn for this obligation.', command);
+    // True either because THIS crisis already drew (below) or because the
+    // player drew in an earlier crisis this match (turn.ts seeds it from
+    // PlayerState.emergencyCreditUsedThisMatch) — both are "already used
+    // this match," so one message covers both correctly.
+    return fail('EMERGENCY_CREDIT_NOT_ALLOWED', 'Emergency credit has already been used by this player this match.', command);
   }
   const { liquidations, pledges } = rescueDistrictOptions(state, payer);
   if (liquidations.length > 0 || pledges.length > 0) {
@@ -392,97 +379,20 @@ function emergencyCreditCommand(state: GameState, command: Extract<Command, { ty
   const d = toDraft(state);
   const payerMut = playerOf(d, payer);
   payerMut.debt += debtIncurred;
+  payerMut.emergencyCreditUsedThisMatch = true; // once per match, not once per crisis — resolves OQ-25 (see types.ts)
 
   const { applied, remaining: stillOwed } = applyRescueCash(payerMut, playerOf(d, owedTo), drawAmount, amountRemaining);
   emit(d, { type: 'EMERGENCY_CREDIT_DRAWN', player: payer, amountDrawn: drawAmount, debtIncurred, appliedToObligation: applied });
 
-  if (stillOwed > 0) {
-    d.phase = { kind: 'obligation', payer, owedTo, tileIndex: originTileIndex, amountRemaining: stillOwed, emergencyCreditUsed: true };
-  } else {
-    emit(d, { type: 'OBLIGATION_SETTLED', payer, owedTo, tileIndex: originTileIndex });
-    d.phase = { kind: 'turn', activePlayer: payer, step: { kind: 'actions', developmentsThisTurn: 0 } };
-  }
+  closeOrContinueObligation(d, payer, owedTo, originTileIndex, stillOwed, true);
   return ok(d);
 }
 
 /**
- * §25.6 step 5, §25.9, Phase C6. The true last resort: only legal once
- * LIQUIDATE_DEVELOPMENT, PLEDGE_DISTRICT, and this crisis's one
- * DRAW_EMERGENCY_CREDIT are all exhausted. Releases every district the
- * payer owns (outright or pledged) back to unowned — Level 0, no spend, not
- * pledged, matching the pristine pre-purchase representation exactly, since
- * §25.9 has them "re-enter play through the same auction mechanism as a
- * decline" — see the `openAuction` call below (Phase C7; a decline now
- * reuses the identical mechanism too, Phase C10 — see DECLINE_DISTRICT
- * above). Discharges debt to `payer` alone (never transferred).
- * Marks the payer permanently inactive and closes the obligation — the
- * remainder goes unpaid, there is nothing left to collect it from. If this
- * leaves exactly one financially active player, the match ends (§2, §3);
- * otherwise the turn advances to the next active player immediately —
- * bankruptcy resolves atomically, never spread across turns (§25.9).
- */
-function bankruptcyCommand(state: GameState, command: Extract<Command, { type: 'DECLARE_BANKRUPTCY' }>): ApplyResult {
-  if (state.phase.kind !== 'obligation') return fail('WRONG_PHASE', 'No obligation is pending.', command);
-  const { payer, owedTo, tileIndex: originTileIndex, amountRemaining, emergencyCreditUsed } = state.phase;
-  if (command.by !== payer) return fail('NOT_YOUR_TURN', `Only ${payer} may resolve this obligation.`, command);
-  if (!emergencyCreditUsed) {
-    return fail('BANKRUPTCY_NOT_ALLOWED', 'Draw emergency credit before declaring bankruptcy.', command);
-  }
-  const { liquidations, pledges } = rescueDistrictOptions(state, payer);
-  if (liquidations.length > 0 || pledges.length > 0) {
-    return fail('BANKRUPTCY_NOT_ALLOWED', 'Liquidate development or pledge a district before declaring bankruptcy.', command);
-  }
-
-  const d = toDraft(state);
-  const payerMut = playerOf(d, payer);
-  const debtDischarged = payerMut.debt;
-  payerMut.active = false;
-  payerMut.debt = 0;
-
-  const released: TileIndex[] = [];
-  for (const tile of d.board) {
-    if (tile.kind !== 'district' || d.ownership[tile.index] !== payer) continue;
-    delete d.ownership[tile.index];
-    delete d.development[tile.index];
-    delete d.developmentSpend[tile.index];
-    d.pledged[tile.index] = false;
-    released.push(tile.index);
-  }
-
-  emit(d, { type: 'PLAYER_BANKRUPT', player: payer, owedTo, tileIndex: originTileIndex, amountRemaining, debtDischarged });
-
-  const stillActive = d.players.filter((p) => p.active);
-  if (stillActive.length <= 1) {
-    // The match is over — released districts stay unowned; there is no one
-    // left for an auction to matter to. No new win condition: this is the
-    // same "one active player remains" ending C6 already implements.
-    const winner = stillActive[0] ?? payerMut; // the length<=1 branch: fall back defensively, structurally unreachable
-    emit(d, { type: 'MATCH_ENDED', winner: winner.id });
-    d.phase = { kind: 'ended', winner: winner.id };
-  } else if (released.length > 0) {
-    // §25.9: released districts "re-enter play through the same auction
-    // mechanism as a decline" (§25.8) — Phase C7. Auctioned in board-index
-    // order (the same order `released` was collected in) — a stable,
-    // deterministic choice, not an economic rule. Unlike a decline (Phase
-    // C10), bankruptcy ends the payer's own engagement entirely, so once
-    // the cascade finishes play resumes with a genuinely new turn for the
-    // next active seat, not a resumed one.
-    const [first, ...rest] = released;
-    const returnTo = nextActiveSeat(d.players, payerMut.seat);
-    openAuction(d, first!, rest, { kind: 'startTurn', player: returnTo.id });
-  } else {
-    const next = nextActiveSeat(d.players, payerMut.seat);
-    startTurn(d, next.id);
-  }
-  return ok(d);
-}
-
-/**
- * §25.8, Phase C7. `SUBMIT_BID`/`PASS_BID`, only legal while `phase.kind
- * === 'auction'`, for an eligible (active) player who hasn't yet responded
- * to the currently-open `tileIndex`. Resolves automatically (via
- * `closeAuction`) the instant every eligible player has responded — no
- * host-issued close, no timer (see auction.ts).
+ * §25.8 (S18b ascending auction). `SUBMIT_BID` — any eligible player who has not dropped out and does not already
+ * hold the high bid may bid, at least `nextMinimumBid` (the opening bid, or one more than the current high bid) and
+ * at most their cash; they may bid again whenever outbid. `PASS_BID` drops a player out of this auction. The engine
+ * never closes the auction itself — see `closeAuctionCommand` (host-only `CLOSE_AUCTION`).
  */
 function auctionCommand(state: GameState, command: Extract<Command, { type: 'SUBMIT_BID' } | { type: 'PASS_BID' }>): ApplyResult {
   if (state.phase.kind !== 'auction') return fail('WRONG_PHASE', 'No auction is open.', command);
@@ -492,49 +402,65 @@ function auctionCommand(state: GameState, command: Extract<Command, { type: 'SUB
   if (bidder === 'host' || !phase.eligible.includes(bidder)) {
     return fail('NOT_ELIGIBLE_TO_BID', 'Not eligible to bid in this auction.', command);
   }
-  if (phase.bids[bidder] !== undefined || phase.passed.includes(bidder)) {
-    return fail('INVALID_BID', 'Already responded to this auction.', command);
-  }
+  // S18b ascending: a player who dropped out stays out; the high bidder neither outbids nor abandons their own bid.
+  if (phase.passed.includes(bidder)) return fail('INVALID_BID', 'You have dropped out of this auction.', command);
+  if (highestBid(phase)?.bidder === bidder) return fail('INVALID_BID', 'You already hold the highest bid.', command);
 
   if (command.type === 'SUBMIT_BID') {
     const player = state.players.find((p) => p.id === bidder)!;
-    if (!Number.isInteger(command.amount) || command.amount < phase.minimumBid) {
-      return fail('INVALID_BID', `Minimum bid is ₡${phase.minimumBid}.`, command);
+    const minimum = nextMinimumBid(phase);
+    if (!Number.isInteger(command.amount) || command.amount < minimum) {
+      return fail('INVALID_BID', highestBid(phase) ? `A bid must beat ₡${minimum - 1} (₡${minimum} or more).` : `The opening bid is ₡${minimum}.`, command);
     }
     if (command.amount > player.cash) return fail('INVALID_BID', `Bid exceeds cash (₡${player.cash}).`, command);
   }
 
   const d = toDraft(state);
-  if (command.type === 'PASS_BID') {
-    passBid(d, bidder);
-  } else {
-    submitBid(d, bidder, command.amount);
-  }
+  if (command.type === 'PASS_BID') passBid(d, bidder);
+  else submitBid(d, bidder, command.amount);
+  // S18b: no self-closing — the host closes the auction when its clock runs out (CLOSE_AUCTION).
+  return ok(d);
+}
 
-  if (auctionFullyResolved(d)) closeAuction(d);
+/** S18b, host-only: close the open auction — the high bidder (if any) wins and pays. */
+function closeAuctionCommand(state: GameState, command: Extract<Command, { type: 'CLOSE_AUCTION' }>): ApplyResult {
+  if (command.by !== 'host') return fail('NOT_YOUR_TURN', 'Only the host may close an auction.', command);
+  if (state.phase.kind !== 'auction') return fail('WRONG_PHASE', 'No auction is open.', command);
+  if (command.tileIndex !== state.phase.tileIndex) return fail('DISTRICT_NOT_AVAILABLE', 'No auction is open for that district.', command);
+  const d = toDraft(state);
+  closeAuction(d);
   return ok(d);
 }
 
 /**
- * §25.7, Phase C8. `PROPOSE_TRADE`/`ACCEPT_TRADE`/`CANCEL_TRADE`, all only
- * legal during the active player's own `'actions'` step (§25.7: "only in a
- * turn's optional trade/action step — after that turn's landing payment...
- * has already fully resolved"). Unlike every other rescue/auction command,
- * `ACCEPT_TRADE`/`CANCEL_TRADE` can legally be issued by someone who is
- * NOT `state.phase.activePlayer` (the counterparty, responding during the
- * active player's window) — this is why trading has its own top-level
- * dispatch entry rather than living inside `turnCommand`, which gates
- * everything on `command.by === activePlayer` before it can even look at
- * the specific command type.
+ * §25.7, Phase C8 — **LOCKED, non-blocking** (product decision, superseding
+ * this function's earlier single-pending-trade gating). S19 (owner-approved
+ * engine change): `PROPOSE_TRADE` is legal for ANY player at any step of a
+ * `'turn'` phase — no longer only the active player's own `'actions'` step.
+ * The §25.7 exploit guard is kept: no one may propose (or accept) during an
+ * `'obligation'` phase — trades never happen while a landing payment is
+ * unresolved, so a player cannot sell a district cheaply to dodge it — nor
+ * during an `'auction'`. `ACCEPT_TRADE`
+ * /`CANCEL_TRADE` are legal any time the match is in a `'turn'` phase,
+ * regardless of step or of whose turn it currently is — this is what makes
+ * an offer genuinely non-blocking: the recipient can respond during any
+ * later player's turn, not only the proposer's own. Multiple different
+ * proposers may each have one outstanding offer simultaneously
+ * (`state.pendingTrades`, keyed by proposer); `tradeId` is looked up across
+ * all of them, since a client only ever learns a trade's `id`, not which
+ * proposer it belongs to.
  */
 function tradeCommand(state: GameState, command: Extract<Command, { type: 'PROPOSE_TRADE' } | { type: 'ACCEPT_TRADE' } | { type: 'CANCEL_TRADE' }>): ApplyResult {
-  if (state.phase.kind !== 'turn' || state.phase.step.kind !== 'actions') {
-    return fail('WRONG_PHASE', "Trading is only allowed during a turn's action window.", command);
+  if (state.phase.kind !== 'turn') {
+    // S19: the §25.7 guard — never while a landing payment is unresolved, never mid-auction.
+    if (state.phase.kind === 'obligation') return fail('WRONG_PHASE', 'No trading while a payment is being settled.', command);
+    if (state.phase.kind === 'auction') return fail('WRONG_PHASE', 'No trading during an auction.', command);
+    return fail('WRONG_PHASE', 'Trading is only allowed during a turn.', command);
   }
 
   if (command.type === 'PROPOSE_TRADE') {
+    // S19: any player, any step of a 'turn' phase (one pending offer per proposer still applies — proposeTrade replaces it).
     const proposer = command.by;
-    if (proposer !== state.phase.activePlayer) return fail('NOT_YOUR_TURN', 'Only the active player may propose a trade.', command);
     const { counterparty, give, receive } = command;
     const reason = validateTradeOffer(state, proposer, counterparty, give, receive);
     if (reason) return fail('TRADE_NOT_ALLOWED', reason, command);
@@ -544,28 +470,30 @@ function tradeCommand(state: GameState, command: Extract<Command, { type: 'PROPO
     return ok(d);
   }
 
-  const trade = state.pendingTrade;
-  if (!trade) return fail('TRADE_NOT_ALLOWED', 'No trade is pending.', command);
-  if (command.tradeId !== trade.id) return fail('TRADE_NOT_ALLOWED', 'That trade is no longer pending.', command);
+  const trade = Object.values(state.pendingTrades).find((t) => t.id === command.tradeId);
+  if (!trade) return fail('TRADE_NOT_ALLOWED', 'That trade is no longer pending.', command);
 
   if (command.type === 'CANCEL_TRADE') {
     if (command.by !== trade.proposer && command.by !== trade.counterparty) {
       return fail('NOT_YOUR_TURN', 'Only a party to this trade may cancel it.', command);
     }
     const d = toDraft(state);
-    cancelTrade(d, command.by);
+    cancelTrade(d, trade, command.by);
     return ok(d);
   }
 
   // ACCEPT_TRADE — re-validate everything against the current state before
-  // mutating anything: ownership/pledged/active/cash may all have drifted
-  // since the offer was proposed.
+  // mutating anything: ownership/pledged/development/cash may all have
+  // drifted since the offer was proposed (§25.7: "competing offers... first
+  // valid server-side acceptance wins; others fail/void cleanly" — a later
+  // acceptance that now fails this re-check is exactly that clean failure,
+  // no special-case needed).
   if (command.by !== trade.counterparty) return fail('NOT_YOUR_TURN', 'Only the counterparty may accept this trade.', command);
   const reason = validateTradeOffer(state, trade.proposer, trade.counterparty, trade.give, trade.receive);
   if (reason) return fail('TRADE_NOT_ALLOWED', reason, command);
 
   const d = toDraft(state);
-  resolveTrade(d);
+  resolveTrade(d, trade);
   return ok(d);
 }
 
@@ -580,33 +508,42 @@ export function legalCommands(state: GameState, actor: Actor): readonly Command[
 
     case 'obligation': {
       const { payer, emergencyCreditUsed } = state.phase;
+      // S9b: the host may lapse the obligation (the server does so only when the payer is absent and the window expires).
+      if (actor === 'host') return [{ type: 'LAPSE_OBLIGATION', by: 'host' }];
       if (actor !== payer) return [];
       // No END_TURN, no other turn command — the rescue sequence resolves
       // atomically before the turn can proceed (§25.6). Strict priority
-      // order (§25.6: cash → liquidate → pledge → credit → bankruptcy):
-      // liquidation while any remains, else pledge while any remains, else
-      // emergency credit once (if not already used this crisis), else
-      // bankruptcy — the true last resort, once every earlier step is
-      // genuinely exhausted (§25.9).
+      // order: liquidation while any remains, else pledge while any
+      // remains, else emergency credit if `emergencyCreditUsed` is still
+      // false (usable at most once per match — see
+      // PlayerState.emergencyCreditUsedThisMatch). Restored founding
+      // pillars (product decision, v0.2 restoration pass): there is no
+      // further legal command once all three are exhausted —
+      // `closeOrContinueObligation` (internal.ts) auto-converts whatever
+      // remains to persistent debt the instant that happens, so
+      // `phase.kind === 'obligation'` with nothing left to offer is
+      // structurally unreachable in real play; the empty return below is
+      // only a defensive fallback for a directly-constructed test state.
       const { liquidations, pledges } = rescueDistrictOptions(state, payer);
       if (liquidations.length > 0) return liquidations;
       if (pledges.length > 0) return pledges;
       if (!emergencyCreditUsed) return [{ type: 'DRAW_EMERGENCY_CREDIT', by: payer }];
-      return [{ type: 'DECLARE_BANKRUPTCY', by: payer }];
+      return [];
     }
 
     case 'turn': {
       const by = actor;
-      const trade = state.pendingTrade;
       const out: Command[] = [];
-      // A trade's counterparty may respond even though it isn't their turn
-      // — trading is the one interaction in this phase available to a
-      // non-active player (§25.7: mutual confirmation from both sides).
-      // (`pendingTrade.proposer` is always the active player structurally,
-      // so this never actually adds anything for a non-active proposer —
-      // included for symmetry/robustness, not because it's reachable.)
-      if (trade && by === trade.counterparty) out.push({ type: 'ACCEPT_TRADE', by, tradeId: trade.id });
-      if (trade && (by === trade.proposer || by === trade.counterparty)) out.push({ type: 'CANCEL_TRADE', by, tradeId: trade.id });
+      // LOCKED, non-blocking (product decision): a trade's counterparty may
+      // respond at any time the match is in a 'turn' phase, regardless of
+      // whose turn it currently is — §25.7's mutual confirmation from both
+      // sides, now genuinely asynchronous rather than confined to the
+      // proposer's own window. Every pending offer is considered, not just
+      // one — multiple different proposers may each have one outstanding.
+      for (const trade of Object.values(state.pendingTrades)) {
+        if (by === trade.counterparty) out.push({ type: 'ACCEPT_TRADE', by, tradeId: trade.id });
+        if (by === trade.proposer || by === trade.counterparty) out.push({ type: 'CANCEL_TRADE', by, tradeId: trade.id });
+      }
 
       if (actor !== state.phase.activePlayer) return out;
       const step = state.phase.step;
@@ -648,11 +585,13 @@ export function legalCommands(state: GameState, actor: Actor): readonly Command[
     }
 
     case 'auction': {
-      const { tileIndex, eligible, minimumBid, bids, passed } = state.phase;
-      if (!eligible.includes(actor)) return []; // 'host', inactive, or otherwise ineligible
-      if (bids[actor] !== undefined || passed.includes(actor)) return []; // already responded
+      const { tileIndex, eligible, passed } = state.phase;
+      // S18b: the host may close the auction (the server does so when its clock runs out).
+      if (actor === 'host') return [{ type: 'CLOSE_AUCTION', by: 'host', tileIndex }];
+      if (!eligible.includes(actor)) return [];
+      if (passed.includes(actor) || highestBid(state.phase)?.bidder === actor) return []; // dropped out, or holding the high bid
       return [
-        { type: 'SUBMIT_BID', by: actor, tileIndex, amount: minimumBid },
+        { type: 'SUBMIT_BID', by: actor, tileIndex, amount: nextMinimumBid(state.phase) },
         { type: 'PASS_BID', by: actor, tileIndex },
       ];
     }
@@ -671,7 +610,8 @@ export function whoseDecision(state: GameState): Actor | null {
     case 'turn':
       return state.phase.activePlayer;
     // 'auction': multiple eligible players may simultaneously have a
-    // pending decision (sealed-bid, simultaneous) — there is no single
+    // pending decision (S18b: everyone still in who does not hold the high
+    // bid may raise or drop out, in any order) — there is no single
     // decision owner to report, matching 'ended'. Use legalCommands(state,
     // actor) per-player to find out whether a specific player still owes a
     // response.

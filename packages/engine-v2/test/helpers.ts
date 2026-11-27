@@ -135,7 +135,7 @@ export function inAuction(
   return { ...state, phase: { kind: 'auction', tileIndex, eligible, minimumBid, bids: {}, passed: [], queue, returnTo: resume } };
 }
 
-/** PROPOSED/TEMPORARY foundational state (Phase C8) — directly places a pending trade, independent of how it was reached (normally PROPOSE_TRADE, see engine.ts). Does not touch ownership/cash — callers are responsible for a consistent underlying state. `id` defaults to an arbitrary fixed value; override it to test stale-`tradeId` scenarios. */
+/** Directly places a pending trade for `proposer`, independent of how it was reached (normally PROPOSE_TRADE, see engine.ts). Does not touch ownership/cash — callers are responsible for a consistent underlying state. `id` defaults to an arbitrary fixed value; override it to test stale-`tradeId` scenarios. `survivedProposerTurnEnd` defaults to `false` (freshly proposed) — pass `true` to construct an offer that is one proposer-TURN_ENDED away from expiring. */
 export function withPendingTrade(
   state: GameState,
   proposer: PlayerId,
@@ -143,8 +143,9 @@ export function withPendingTrade(
   give: TradeOffer,
   receive: TradeOffer,
   id = 1,
+  survivedProposerTurnEnd = false,
 ): GameState {
-  return { ...state, pendingTrade: { id, proposer, counterparty, give, receive } };
+  return { ...state, pendingTrades: { ...state.pendingTrades, [proposer]: { id, proposer, counterparty, give, receive, survivedProposerTurnEnd } } };
 }
 
 export function offer(districts: readonly TileIndex[] = [], cash = 0): TradeOffer {

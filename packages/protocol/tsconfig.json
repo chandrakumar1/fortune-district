@@ -4,5 +4,5 @@
     "rootDir": "..",
     "types": []
   },
-  "include": ["src/**/*.ts", "../engine/src/**/*.ts"]
+  "include": ["src/**/*.ts", "../engine-v2/src/**/*.ts"]
 }

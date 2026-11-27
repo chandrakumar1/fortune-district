@@ -31,7 +31,7 @@ test('purchase: declining opens an immediate auction for the district (§25.2/§
   assert.equal(eventsOf(r.events, 'DISTRICT_DECLINED').length, 1);
   assert.equal(r.state.phase.kind, 'auction');
   assert.equal(r.state.phase.kind === 'auction' && r.state.phase.tileIndex, 1);
-  assert.equal(eventsOf(r.events, 'AUCTION_OPENED').length, 1, 'the decline immediately triggers a sealed-bid auction');
+  assert.equal(eventsOf(r.events, 'AUCTION_OPENED').length, 1, 'the decline immediately triggers an auction');
 });
 
 test('purchase: if the decline-triggered auction receives no bids, the district stays unowned and the SAME player resumes their turn at the action window', () => {
@@ -42,6 +42,7 @@ test('purchase: if the decline-triggered auction receives no bids, the district 
   for (const bidder of eligible) {
     r = apply(r.state, { type: 'PASS_BID', by: bidder, tileIndex: 1 });
   }
+  r = apply(r.state, { type: 'CLOSE_AUCTION', by: 'host', tileIndex: 1 }); // S18b: the host closes the auction
   assert.equal(r.state.ownership[1], undefined);
   assert.equal(r.state.phase.kind === 'turn' && r.state.phase.activePlayer, id, 'the declining player, not someone else, resumes');
   assert.equal(r.state.phase.kind === 'turn' && r.state.phase.step.kind, 'actions');

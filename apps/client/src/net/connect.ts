@@ -22,6 +22,27 @@ export async function joinMatch(client: ClientLike, session: ClientSession, opti
 }
 
 /**
+ * S29 — Quick match: a seat in a brand-new room (Colyseus `create`), so this player is its creator and may START it.
+ * Never joins someone else's lobby. The rest of the flow is the existing protocol: READY, then START with bots.
+ */
+export async function createMatch(client: ClientLike, session: ClientSession, options: JoinOptions = {}): Promise<RoomLike> {
+  if (!client.create) throw new Error('This client cannot create a room.');
+  const room = await client.create(MATCH_ROOM_NAME, options.displayName !== undefined ? { displayName: options.displayName } : {});
+  session.attach(room);
+  return room;
+}
+
+/**
+ * S30 — the rematch room the server made for this player: joined by id with the single-use ticket from REMATCH_READY.
+ * The server seats the player under the name their seat had and starts the match itself.
+ */
+export async function joinRematch(client: ClientLike, session: ClientSession, invite: { readonly roomId: string; readonly ticket: string }): Promise<RoomLike> {
+  const room = await client.joinById(invite.roomId, { rematchTicket: invite.ticket });
+  session.attach(room);
+  return room;
+}
+
+/**
  * Rebind a reserved seat using the session's stored rejoin token
  * (docs/SERVER_PROTOCOL.md §6). Returns null without contacting the server
  * if no token is stored — there is nothing to rejoin with. The existing

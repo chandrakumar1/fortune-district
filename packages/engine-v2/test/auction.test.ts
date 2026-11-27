@@ -1,122 +1,32 @@
 /**
- * Phase C7 — Post-Bankruptcy Asset Re-entry / Auction Foundation
- * (docs/GAME_DESIGN_V0.2.md §25.8, §11, §25.9). A district released by
- * bankruptcy immediately enters a sealed-bid auction restricted to active
- * players — reusing packages/engine's existing auction mechanic (same
- * minimum-bid ratio, same tie-break), adapted for this engine's lack of a
- * real-time bid window: resolution is automatic once every eligible player
- * has responded (bid or passed), not a timer or a host-issued close.
+ * S18b — Ascending auction (docs/GAME_DESIGN_V0.2.md §25.8; owner-approved engine change superseding the sealed
+ * single-bid auction of Phase C7). Opens at 50% of list price (S18c); a bid must beat the current high bid; a player may bid
+ * again whenever outbid; PASS_BID drops a player out; the high bidder neither outbids nor abandons their own bid;
+ * bids are public; the engine never closes an auction by itself — the host's CLOSE_AUCTION does (the server, when the
+ * auction's clock runs out), and the high bidder wins and pays their bid. Currently reached only via a decline.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { applyCommand, hashState, minimumBidFor } from '../src/index.ts';
-import { apply, eventsOf, inAuction, inObligation, mustFail, own, patchPlayer, pledge, player, started } from './helpers.ts';
+import { applyCommand, hashState, highestBid, legalCommands, minimumBidFor, nextMinimumBid } from '../src/index.ts';
+import { apply, eventsOf, inAuction, mustFail, patchPlayer, player, started } from './helpers.ts';
 import type { GameState } from '../src/index.ts';
 
+const close = { type: 'CLOSE_AUCTION', by: 'host', tileIndex: 5 } as const;
+
 // ---------------------------------------------------------------------------
-// minimumBidFor — the reused-from-v0.1 ratio itself
+// The opening bid
 // ---------------------------------------------------------------------------
 
-test('minimumBidFor: exactly half (floored) of the fixed tier price — reused unchanged from packages/engine', () => {
+test('minimumBidFor: the opening bid is 50% (floored) of the fixed tier price (S18c — back from S18b\'s 75%)', () => {
   assert.equal(minimumBidFor(125), 62); // entry
   assert.equal(minimumBidFor(250), 125); // growth
   assert.equal(minimumBidFor(375), 187); // premium
 });
 
 // ---------------------------------------------------------------------------
-// Integration: bankruptcy's release feeds the auction directly
-// ---------------------------------------------------------------------------
-
-test('bankruptcy: a released district immediately opens a sealed-bid auction for the remaining active players', () => {
-  let s = started(3);
-  const [a, b, c] = s.players.map((p) => p.id);
-  s = own(s, a, 5, 0, 0); // Foundry, entry, price 125 — already fully liquidated
-  s = pledge(s, 5, true); // ...and already pledged, as required to legally reach bankruptcy
-  s = inObligation(s, a, b!, 9, 50, 0, true);
-  const r = apply(s, { type: 'DECLARE_BANKRUPTCY', by: a! });
-
-  assert.equal(r.state.phase.kind, 'auction');
-  if (r.state.phase.kind === 'auction') {
-    assert.equal(r.state.phase.tileIndex, 5);
-    assert.deepEqual([...r.state.phase.eligible].sort(), [b, c].sort());
-    assert.equal(r.state.phase.minimumBid, 62);
-    assert.deepEqual(r.state.phase.queue, []);
-    assert.deepEqual(r.state.phase.bids, {});
-    assert.deepEqual(r.state.phase.passed, []);
-  }
-  const opened = eventsOf(r.events, 'AUCTION_OPENED')[0]!;
-  assert.deepEqual({ tileIndex: opened.tileIndex, minimumBid: opened.minimumBid }, { tileIndex: 5, minimumBid: 62 });
-});
-
-test('bankruptcy: a released district enters its auction in pristine state — unowned, Level 0, no spend, unpledged', () => {
-  let s = started(3);
-  const [a, b] = [s.players[0]!.id, s.players[1]!.id];
-  s = own(s, a, 5, 0, 0);
-  s = pledge(s, 5, true);
-  s = inObligation(s, a, b, 9, 50, 0, true);
-  const r = apply(s, { type: 'DECLARE_BANKRUPTCY', by: a });
-  assert.equal(r.state.ownership[5], undefined);
-  assert.equal(r.state.development[5], undefined);
-  assert.equal(r.state.developmentSpend[5], undefined);
-  assert.equal(r.state.pledged[5], false);
-});
-
-test('bankruptcy: with nothing owned, no auction opens — behavior is unchanged from Phase C6', () => {
-  let s = started(3);
-  const [a, b] = [s.players[0]!.id, s.players[1]!.id];
-  s = inObligation(s, a, b, 9, 50, 0, true); // propertyless
-  const r = apply(s, { type: 'DECLARE_BANKRUPTCY', by: a });
-  assert.equal(r.state.phase.kind, 'turn');
-  assert.equal(eventsOf(r.events, 'AUCTION_OPENED').length, 0);
-});
-
-test('bankruptcy: releasing multiple districts auctions them one at a time (board-index order), then resumes normal turn play', () => {
-  let s = started(3);
-  const [a, b, c] = s.players.map((p) => p.id);
-  s = own(s, a, 1, 0, 0); // Haven
-  s = pledge(s, 1, true);
-  s = own(s, a, 5, 0, 0); // Foundry
-  s = pledge(s, 5, true);
-  s = inObligation(s, a!, b!, 9, 50, 0, true);
-  let r = apply(s, { type: 'DECLARE_BANKRUPTCY', by: a! });
-
-  assert.equal(r.state.phase.kind, 'auction');
-  if (r.state.phase.kind === 'auction') {
-    assert.equal(r.state.phase.tileIndex, 1, 'lower board index first');
-    assert.deepEqual(r.state.phase.queue, [5]);
-  }
-
-  r = apply(r.state, { type: 'PASS_BID', by: b!, tileIndex: 1 }, { type: 'PASS_BID', by: c!, tileIndex: 1 });
-  assert.equal(eventsOf(r.events, 'AUCTION_RESOLVED')[0]!.tileIndex, 1);
-  assert.equal(r.state.ownership[1], undefined, 'no bids — stays unowned');
-  assert.equal(r.state.phase.kind, 'auction');
-  if (r.state.phase.kind === 'auction') {
-    assert.equal(r.state.phase.tileIndex, 5, 'the queued district auctions next, automatically');
-    assert.deepEqual(r.state.phase.queue, []);
-  }
-
-  r = apply(r.state, { type: 'PASS_BID', by: b!, tileIndex: 5 }, { type: 'PASS_BID', by: c!, tileIndex: 5 });
-  assert.equal(eventsOf(r.events, 'AUCTION_RESOLVED')[0]!.tileIndex, 5);
-  assert.equal(r.state.phase.kind, 'turn', 'cascade finished — ordinary turn play resumes');
-  if (r.state.phase.kind === 'turn') {
-    assert.notEqual(r.state.phase.activePlayer, a);
-    assert.equal(player(r.state, r.state.phase.activePlayer).active, true);
-  }
-});
-
-// ---------------------------------------------------------------------------
 // Eligibility
 // ---------------------------------------------------------------------------
-
-test('auction: an inactive (bankrupt) player is excluded from eligible and cannot bid or pass', () => {
-  let s = started(3);
-  const [p1, p2, p3] = s.players.map((p) => p.id);
-  s = patchPlayer(s, p3!, { active: false });
-  s = inAuction(s, 5, [p1!, p2!], 62); // p3 correctly excluded when constructing eligible
-  assert.equal(mustFail(applyCommand(s, { type: 'SUBMIT_BID', by: p3!, tileIndex: 5, amount: 62 })), 'NOT_ELIGIBLE_TO_BID');
-  assert.equal(mustFail(applyCommand(s, { type: 'PASS_BID', by: p3!, tileIndex: 5 })), 'NOT_ELIGIBLE_TO_BID');
-});
 
 test('auction: a player cannot bid or pass on behalf of another player — the actor must match the bidder', () => {
   let s = started(3);
@@ -177,7 +87,7 @@ test('auction: a bid for a district other than the one currently open is rejecte
   assert.equal(code, 'DISTRICT_NOT_AVAILABLE');
 });
 
-test('auction: a player cannot respond twice to the same auction', () => {
+test('auction: a player who dropped out (PASS_BID) cannot bid again in that auction', () => {
   let s = started(3);
   const [p1, p2] = s.players.map((p) => p.id);
   s = inAuction(s, 5, [p1!, p2!], 62);
@@ -186,38 +96,75 @@ test('auction: a player cannot respond twice to the same auction', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Resolution
+// Ascending bidding
 // ---------------------------------------------------------------------------
 
-test('auction: does not resolve until every eligible player has responded — no separate close command exists', () => {
+test('auction: a bid must beat the current high bid — an equal or lower bid is refused, a higher one accepted', () => {
   let s = started(3);
   const [p1, p2] = s.players.map((p) => p.id);
   s = inAuction(s, 5, [p1!, p2!], 62);
   const r = apply(s, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 100 });
-  assert.equal(r.state.phase.kind, 'auction', 'still waiting on p2');
+  assert.equal(mustFail(applyCommand(r.state, { type: 'SUBMIT_BID', by: p2!, tileIndex: 5, amount: 100 })), 'INVALID_BID', 'equal');
+  assert.equal(mustFail(applyCommand(r.state, { type: 'SUBMIT_BID', by: p2!, tileIndex: 5, amount: 80 })), 'INVALID_BID', 'lower');
+  if (r.state.phase.kind === 'auction') assert.equal(nextMinimumBid(r.state.phase), 101);
+  const r2 = apply(r.state, { type: 'SUBMIT_BID', by: p2!, tileIndex: 5, amount: 101 });
+  if (r2.state.phase.kind === 'auction') assert.deepEqual(highestBid(r2.state.phase), { bidder: p2, amount: 101 });
+});
+
+test('auction: a player may bid again whenever outbid; the high bidder can neither outbid nor abandon their own bid', () => {
+  let s = started(3);
+  const [p1, p2] = s.players.map((p) => p.id);
+  s = inAuction(s, 5, [p1!, p2!], 62);
+  const r = apply(s, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 100 }, { type: 'SUBMIT_BID', by: p2!, tileIndex: 5, amount: 150 }, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 160 });
+  if (r.state.phase.kind === 'auction') assert.deepEqual(highestBid(r.state.phase), { bidder: p1, amount: 160 });
+  assert.equal(mustFail(applyCommand(r.state, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 200 })), 'INVALID_BID');
+  assert.equal(mustFail(applyCommand(r.state, { type: 'PASS_BID', by: p1!, tileIndex: 5 })), 'INVALID_BID');
+  assert.deepEqual(legalCommands(r.state, p1!), [], 'nothing to do while holding the high bid');
+  assert.deepEqual(legalCommands(r.state, p2!), [
+    { type: 'SUBMIT_BID', by: p2, tileIndex: 5, amount: 161 },
+    { type: 'PASS_BID', by: p2, tileIndex: 5 },
+  ]);
+  assert.deepEqual(eventsOf(r.events, 'BID_SUBMITTED').map((e) => e.amount), [100, 150, 160], 'bids are public');
+});
+
+// ---------------------------------------------------------------------------
+// Closing (host-only)
+// ---------------------------------------------------------------------------
+
+test('auction: never closes by itself — not even when everyone has responded; only the host\'s CLOSE_AUCTION closes it', () => {
+  let s = started(3);
+  const [p1, p2] = s.players.map((p) => p.id);
+  s = inAuction(s, 5, [p1!, p2!], 62);
+  const r = apply(s, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 100 }, { type: 'PASS_BID', by: p2!, tileIndex: 5 });
+  assert.equal(r.state.phase.kind, 'auction');
   assert.equal(eventsOf(r.events, 'AUCTION_RESOLVED').length, 0);
+  assert.deepEqual(legalCommands(r.state, 'host'), [close]);
+  assert.equal(mustFail(applyCommand(r.state, { ...close, by: p2! })), 'NOT_YOUR_TURN', 'a player cannot close it');
+  assert.equal(mustFail(applyCommand(r.state, { ...close, tileIndex: 9 })), 'DISTRICT_NOT_AVAILABLE');
+  assert.equal(mustFail(applyCommand(started(3), close)), 'WRONG_PHASE');
 });
 
 test('auction: no bids at all — the district stays permanently unowned', () => {
   let s = started(3);
   const [p1, p2] = s.players.map((p) => p.id);
   s = inAuction(s, 5, [p1!, p2!], 62);
-  const r = apply(s, { type: 'PASS_BID', by: p1!, tileIndex: 5 }, { type: 'PASS_BID', by: p2!, tileIndex: 5 });
+  const r = apply(s, { type: 'PASS_BID', by: p1!, tileIndex: 5 }, { type: 'PASS_BID', by: p2!, tileIndex: 5 }, close);
   const resolved = eventsOf(r.events, 'AUCTION_RESOLVED')[0]!;
   assert.equal(resolved.winner, null);
   assert.equal(resolved.winningBid, null);
   assert.equal(r.state.ownership[5], undefined);
 });
 
-test('auction: resolution transfers ownership to the highest bidder and leaves the district pristine', () => {
+test('auction: on close the high bidder wins, and the district is pristine', () => {
   let s = started(3);
   const [p1, p2] = s.players.map((p) => p.id);
   s = inAuction(s, 5, [p1!, p2!], 62);
-  const r = apply(s, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 200 }, { type: 'SUBMIT_BID', by: p2!, tileIndex: 5, amount: 100 });
+  const r = apply(s, { type: 'SUBMIT_BID', by: p2!, tileIndex: 5, amount: 100 }, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 200 }, close);
   assert.equal(r.state.ownership[5], p1);
   assert.equal(r.state.development[5], 0);
   assert.equal(r.state.developmentSpend[5], 0);
   assert.equal(r.state.pledged[5], false);
+  assert.equal(eventsOf(r.events, 'AUCTION_RESOLVED')[0]!.tieBroken, false, 'ties cannot happen — every bid must beat the last');
 });
 
 test('auction: the winner pays exactly their own bid; losing bidders pay nothing; cash never goes negative', () => {
@@ -226,23 +173,10 @@ test('auction: the winner pays exactly their own bid; losing bidders pay nothing
   const p1Before = player(s, p1!).cash;
   const p2Before = player(s, p2!).cash;
   s = inAuction(s, 5, [p1!, p2!], 62);
-  const r = apply(s, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 200 }, { type: 'SUBMIT_BID', by: p2!, tileIndex: 5, amount: 100 });
+  const r = apply(s, { type: 'SUBMIT_BID', by: p2!, tileIndex: 5, amount: 100 }, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 200 }, close);
   assert.equal(player(r.state, p1!).cash, p1Before - 200);
-  assert.equal(player(r.state, p2!).cash, p2Before, 'the losing bidder pays nothing');
+  assert.equal(player(r.state, p2!).cash, p2Before, 'the outbid player pays nothing');
   assert.ok(player(r.state, p1!).cash >= 0);
-});
-
-test('auction: deterministic tie-break — equal top bids go to the bidder with the greatest forward distance to the District Hub, then lowest seat', () => {
-  let s = started(3);
-  const [p1, p2, p3] = s.players.map((p) => p.id);
-  s = patchPlayer(s, p1!, { position: 1 }); // forwardDistanceToHub(1) = 23
-  s = patchPlayer(s, p2!, { position: 12 }); // forwardDistanceToHub(12) = 12
-  s = inAuction(s, 5, [p1!, p2!], 62, [], p3);
-  const r = apply(s, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 100 }, { type: 'SUBMIT_BID', by: p2!, tileIndex: 5, amount: 100 });
-  const resolved = eventsOf(r.events, 'AUCTION_RESOLVED')[0]!;
-  assert.equal(resolved.winner, p1, 'p1 is further (forward) from the Hub');
-  assert.equal(resolved.tieBroken, true);
-  assert.equal(r.state.ownership[5], p1);
 });
 
 // ---------------------------------------------------------------------------
@@ -255,7 +189,7 @@ test('auction: JSON round-trip is lossless, both mid-auction and after resolutio
   s = inAuction(s, 5, [p1!, p2!], 62);
   const mid = apply(s, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 100 }).state;
   assert.deepEqual(JSON.parse(JSON.stringify(mid)) as unknown, mid);
-  const resolved = apply(mid, { type: 'SUBMIT_BID', by: p2!, tileIndex: 5, amount: 80 }).state;
+  const resolved = apply(mid, { type: 'SUBMIT_BID', by: p2!, tileIndex: 5, amount: 120 }, close).state;
   assert.deepEqual(JSON.parse(JSON.stringify(resolved)) as unknown, resolved);
 });
 
@@ -264,7 +198,7 @@ test('auction: deterministic — identical starting states and identical command
     let s = started(3);
     const [p1, p2] = s.players.map((p) => p.id);
     s = inAuction(s, 5, [p1!, p2!], 62);
-    return apply(s, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 100 }, { type: 'SUBMIT_BID', by: p2!, tileIndex: 5, amount: 80 }).state;
+    return apply(s, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 100 }, { type: 'SUBMIT_BID', by: p2!, tileIndex: 5, amount: 120 }, close).state;
   }
   assert.equal(hashState(scenario()), hashState(scenario()));
 });

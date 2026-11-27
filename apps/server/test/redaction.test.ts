@@ -7,9 +7,18 @@ import { projectForClient } from '../src/envelope.ts';
 import { replayRecord } from '../src/replay.ts';
 import { harness, legalFor, playToEnd, sendCommand, start } from './harness.ts';
 
-/** Every VIEW envelope must be exactly the engine's projection for its recipient: no rng, no bids object, no foreign amounts. */
-test('redaction: every envelope equals projectForClient(state, recipient); rng, the match seed and other players\' sealed bids never leave the session', () => {
-  // Four recipients: one envelope per connected seat per broadcast (~150 broadcasts × 4 ≈ 600 envelopes).
+/**
+ * Every VIEW envelope must be exactly the engine's projection for its
+ * recipient, minus `rng`/`config.seed` (both stripped at the protocol
+ * boundary, not by the engine itself — see envelope.ts's own header for why
+ * engine-v2's `projectForPlayer` alone is not wire-safe). Auction state in
+ * engine-v2 lives directly on `state.phase`. S18b (approved engine change):
+ * auctions are ascending and open, so the live `bids` map — every player's
+ * latest bid, and so the current high bid and its holder — is public, the
+ * same in every recipient's view; `myBid` is the recipient's own entry.
+ */
+test("redaction: every envelope equals projectForClient(state, recipient); rng and the match seed never leave the session; S18b auction bids are public and identical for every recipient", () => {
+  // Four recipients: one envelope per connected seat per broadcast.
   const h = harness(['Maya', 'Ravi', 'Lee', 'Ana']);
   start(h);
   let live = 0;
@@ -23,49 +32,47 @@ test('redaction: every envelope equals projectForClient(state, recipient); rng, 
       seen.push({ to: s.to, state, env: s.message.envelope.playerView });
     }
     sentIndex = h.sent.length;
-    if (state.phase.kind === 'auction' && state.auction && Object.keys(state.auction.bids).length > 0) live++;
+    if (state.phase.kind === 'auction' && Object.keys(state.phase.bids).length > 0) live++;
   };
   check();
-  for (let i = 0; i < 4000 && h.session.roomPhase === 'playing'; i++) {
+  for (let i = 0; i < 20_000 && h.session.roomPhase === 'playing'; i++) {
     const s = h.state()!;
-    if (s.phase.kind === 'auction' && s.auction) {
-      // Bid one at a time so envelopes are emitted while sealed bids are live and others are still pending.
-      const pending = s.auction.eligible.find((id) => s.auction!.bids[id] === undefined && legalFor(h, id).some((c) => c.type === 'SUBMIT_SEALED_BID'));
-      if (pending) sendCommand(h, pending, legalFor(h, pending).find((c) => c.type === 'SUBMIT_SEALED_BID')!);
-      else h.clock.advance(10_000);
+    if (s.phase.kind === 'auction') {
+      // Each player who has not bid yet in this auction raises once, one at a time, so envelopes are emitted while bids are live.
+      const { eligible, bids } = s.phase;
+      const pending = eligible.find((id) => bids[id] === undefined && legalFor(h, id).some((c) => c.type === 'SUBMIT_BID'));
+      if (pending) sendCommand(h, pending, legalFor(h, pending).find((c) => c.type === 'SUBMIT_BID')!);
+      else h.clock.advance(8_000);
+      check();
+      continue;
+    }
+    if (s.phase.kind === 'obligation') {
+      sendCommand(h, s.phase.payer, legalFor(h, s.phase.payer)[0]!);
       check();
       continue;
     }
     if (s.phase.kind !== 'turn') break;
     const p = s.phase.activePlayer;
     const legal = legalFor(h, p);
-    const pick = legal.find((c) => c.type === 'ADVANCE') ?? legal.find((c) => c.type === 'DECLINE_PROPERTY') ?? legal.find((c) => c.type === 'UPGRADE_PROPERTY') ?? legal.find((c) => c.type === 'END_TURN')!;
+    const pick = legal.find((c) => c.type === 'ADVANCE') ?? legal.find((c) => c.type === 'DECLINE_DISTRICT') ?? legal.find((c) => c.type === 'DEVELOP_DISTRICT') ?? legal.find((c) => c.type === 'END_TURN')!;
     sendCommand(h, p, pick);
     check();
   }
   assert.equal(h.session.roomPhase, 'finished');
-  assert.ok(live > 10, `envelopes were emitted while sealed bids were live (${live})`);
+  assert.ok(live > 10, `envelopes were emitted while bids were live (${live})`);
   assert.ok(seen.length > 500, `envelopes captured: ${seen.length}`);
 
   for (const { to, state, env } of seen) {
     assert.deepEqual(env, projectForClient(state, to), `envelope to ${to} is exactly the client projection`);
     const engineView = projectForPlayer(state, to);
-    assert.deepEqual({ ...env, state: { ...(env as ReturnType<typeof projectForClient>).state, config: engineView.state.config } }, engineView, 'the client projection differs from the engine projection only by config.seed');
-    const text = JSON.stringify(env);
-    assert.ok(!('rng' in (env as object)), 'no rng');
-    assert.ok(!('seed' in (env as ReturnType<typeof projectForClient>).state.config), 'no config.seed');
-    assert.ok(!text.includes('"bids"'), 'no bids object anywhere in the view');
-    const a = state.auction;
-    if (state.phase.kind === 'auction' && a) {
-      const view = env as ReturnType<typeof projectForPlayer>;
-      assert.equal(view.state.auction?.myBid ?? null, a.bids[to] ?? null, 'only my own bid is visible');
-      assert.ok(!('bids' in (view.state.auction ?? {})), 'the bids map is stripped');
-      // No other bidder's amount appears in the live auction object or in any event since this auction opened
-      // (earlier AUCTION_RESOLVED.revealedBids are public history and may legitimately repeat an amount).
-      const openedSeq = [...view.state.eventLog].reverse().find((e) => e.type === 'AUCTION_OPENED')!.seq;
-      const liveText = JSON.stringify({ auction: view.state.auction, since: view.state.eventLog.filter((e) => e.seq >= openedSeq) });
-      for (const id of Object.keys(a.bids)) if (id !== to) assert.ok(!liveText.includes(`"${id}":${a.bids[id]}`) && !liveText.includes(`"amount":${a.bids[id]}`), `foreign bid ${id} leaked to ${to}`);
-      assert.ok(!liveText.includes('revealedBids'), 'the live auction has not been resolved yet');
+    const envState = (env as ReturnType<typeof projectForClient>).state;
+    assert.deepEqual({ ...env, state: { ...envState, config: engineView.state.config, rng: engineView.state.rng } }, engineView, 'the client projection differs from the engine projection only by rng and config.seed');
+    assert.ok(!('rng' in envState), 'no rng');
+    assert.ok(!('seed' in envState.config), 'no config.seed');
+    if (state.phase.kind === 'auction') {
+      const viewedPhase = (env as { state: { phase: { myBid?: number | null; bids?: Readonly<Record<PlayerId, number>> } } }).state.phase;
+      assert.deepEqual(viewedPhase.bids, state.phase.bids, 'S18b: the live bids (and so the high bid and its holder) are public');
+      assert.equal(viewedPhase.myBid ?? null, state.phase.bids[to] ?? null, 'myBid is the recipient\'s own entry');
     }
   }
 });
@@ -81,17 +88,28 @@ test('redaction: the rejoin token never appears in any envelope, rejection or re
   }
 });
 
-test('redaction: AUCTION_RESOLVED reveals bids only after resolution, and BID_RECEIVED carries no amount', () => {
+test('redaction: S18b BID_SUBMITTED carries its (public) amount; AUCTION_RESOLVED\'s winning bid is the last bid submitted in that auction', () => {
   const h = harness(['Maya', 'Ravi', 'Lee']);
   start(h);
   playToEnd(h);
   const log = h.session.eventLog();
-  const received = log.filter((e) => e.type === 'BID_RECEIVED');
-  assert.ok(received.length > 0);
-  for (const e of received) assert.ok(!('amount' in e), 'BID_RECEIVED has no amount');
+  const submitted = log.filter((e) => e.type === 'BID_SUBMITTED');
+  assert.ok(submitted.length > 0);
+  for (const e of submitted) assert.ok(e.type === 'BID_SUBMITTED' && typeof e.amount === 'number', 'BID_SUBMITTED has its amount');
   const resolved = log.filter((e) => e.type === 'AUCTION_RESOLVED');
   assert.ok(resolved.length > 0);
-  for (const e of resolved) if (e.type === 'AUCTION_RESOLVED') assert.ok(typeof e.revealedBids === 'object');
+  let lastBid: number | null = null;
+  let checked = 0;
+  for (const e of log) {
+    if (e.type === 'AUCTION_OPENED') lastBid = null;
+    else if (e.type === 'BID_SUBMITTED') lastBid = e.amount;
+    else if (e.type === 'AUCTION_RESOLVED') {
+      assert.ok(typeof e.revealedBids === 'object');
+      assert.equal(e.winningBid, lastBid, 'the highest bid is always the latest one');
+      if (lastBid !== null) checked++;
+    }
+  }
+  assert.ok(checked > 0);
 });
 
 test('redaction (K-B2): the authoritative match seed never appears in any envelope, rejection or client-facing payload', () => {
@@ -106,7 +124,7 @@ test('redaction (K-B2): the authoritative match seed never appears in any envelo
   assert.ok(!sent.includes(String(seed)), 'seed value absent from every sent message');
   assert.ok(!/"seed"/.test(sent), 'no "seed" key anywhere in the client-facing payloads');
 
-  // 2. Every VIEW's config has the expected shape: matchId + players, no seed.
+  // 2. Every VIEW's config has the expected shape: matchId + players, no seed. No VIEW carries rng either.
   const views = h.sent.filter((m) => m.message.type === 'VIEW');
   assert.ok(views.length > 100);
   for (const v of views) {

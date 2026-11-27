@@ -1,21 +1,20 @@
 /**
  * Phase C10 — Decline-Triggered Auctions (docs/GAME_DESIGN_V0.2.md §25.2,
  * §25.8, both LOCKED). Declining an available district — explicit, or
- * because it's unaffordable, both funnel through DECLINE_DISTRICT — now
- * opens the exact same sealed-bid auction mechanism bankruptcy's release
- * already uses (Phase C7): same eligibility, same minimum bid, same
- * tie-break, same atomic resolution. The only new behavior is HOW play
- * resumes once it resolves: unlike bankruptcy's release (which ends the
- * payer's own engagement and starts a genuinely new turn for the next
- * active seat), a decline happens mid-turn — the SAME player's own
- * still-open turn resumes directly at `'actions'`, with no new roll and no
- * new turn. See `AuctionReturn` in types.ts, `closeAuction` in auction.ts.
+ * because it's unaffordable, both funnel through DECLINE_DISTRICT — opens
+ * the auction mechanism (Phase C7; ascending since S18b). A decline happens mid-turn —
+ * the SAME player's own still-open turn resumes directly at `'actions'`,
+ * with no new roll and no new turn. See `AuctionReturn` in types.ts,
+ * `closeAuction` in auction.ts (its `'startTurn'` resume variant was used
+ * by a second origin, bankruptcy's asset release, before the restored
+ * founding pillars — product decision, v0.2 restoration pass — removed
+ * elimination entirely; this is now the only way an auction opens).
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { applyCommand, hashState } from '../src/index.ts';
-import { active, apply, eventsOf, inObligation, moveBy, mustFail, own, patchPlayer, pledge, player, started } from './helpers.ts';
+import { active, apply, eventsOf, moveBy, mustFail, own, player, started } from './helpers.ts';
 import type { GameState } from '../src/index.ts';
 
 /** Land the active player on tile 1 (Haven, Living, entry, ₡125), 3 active players. */
@@ -27,14 +26,14 @@ function land(seed = 42): GameState {
 // Opening the auction
 // ---------------------------------------------------------------------------
 
-test('decline-auction: declining an available district opens an immediate sealed-bid auction for it', () => {
+test('decline-auction: declining an available district opens an immediate (S18b: ascending) auction for it', () => {
   const s = land();
   const id = active(s);
   const r = apply(s, { type: 'DECLINE_DISTRICT', by: id, tileIndex: 1 });
   assert.equal(r.state.phase.kind, 'auction');
   if (r.state.phase.kind === 'auction') {
     assert.equal(r.state.phase.tileIndex, 1, 'the auction is for the declined district');
-    assert.equal(r.state.phase.minimumBid, 62, 'half the fixed tier price, floored — the existing C7 ratio, unchanged');
+    assert.equal(r.state.phase.minimumBid, 62, 'the opening bid: 50% of the fixed tier price, floored (S18c)');
     assert.deepEqual(r.state.phase.bids, {});
     assert.deepEqual(r.state.phase.passed, []);
     assert.deepEqual(r.state.phase.queue, [], 'a decline only ever offers the one district just landed on');
@@ -50,17 +49,6 @@ test('decline-auction: eligible active players — including the declining playe
   assert.ok(r.state.phase.kind === 'auction');
   const eligible = r.state.phase.kind === 'auction' ? r.state.phase.eligible : [];
   assert.deepEqual([...eligible].sort(), s.players.map((p) => p.id).sort(), 'every active player is eligible, with no special-casing to exclude the decliner (§25.8)');
-});
-
-test('decline-auction: an inactive player is excluded from eligibility, exactly as in a bankruptcy-triggered auction', () => {
-  let s = land();
-  const id = active(s);
-  const bystander = s.players.find((p) => p.id !== id)!.id;
-  s = patchPlayer(s, bystander, { active: false });
-  const r = apply(s, { type: 'DECLINE_DISTRICT', by: id, tileIndex: 1 });
-  assert.ok(r.state.phase.kind === 'auction');
-  const eligible = r.state.phase.kind === 'auction' ? r.state.phase.eligible : [];
-  assert.ok(!eligible.includes(bystander));
 });
 
 // ---------------------------------------------------------------------------
@@ -84,6 +72,7 @@ test('decline-auction: eligible players can bid or pass, exactly like any other 
   r = apply(r.state, { type: 'SUBMIT_BID', by: bidder!, tileIndex: 1, amount: 62 });
   assert.equal(r.state.phase.kind === 'auction' && r.state.phase.bids[bidder!], 62);
   for (const p of rest) r = apply(r.state, { type: 'PASS_BID', by: p, tileIndex: 1 });
+  r = apply(r.state, { type: 'CLOSE_AUCTION', by: 'host', tileIndex: 1 }); // S18b: the host closes it (the server's clock)
   assert.equal(r.state.ownership[1], bidder);
 });
 
@@ -98,12 +87,12 @@ test('decline-auction: the auction winner receives the declined district and pay
   const eligible = (r.state.phase.kind === 'auction' ? r.state.phase.eligible : []).filter((p) => p !== id);
   const [winner, loser] = eligible;
   const cashBefore = player(r.state, winner!).cash;
-  r = apply(r.state, { type: 'SUBMIT_BID', by: winner!, tileIndex: 1, amount: 70 }, { type: 'PASS_BID', by: loser!, tileIndex: 1 }, { type: 'PASS_BID', by: id, tileIndex: 1 });
+  r = apply(r.state, { type: 'SUBMIT_BID', by: winner!, tileIndex: 1, amount: 100 }, { type: 'PASS_BID', by: loser!, tileIndex: 1 }, { type: 'PASS_BID', by: id, tileIndex: 1 }, { type: 'CLOSE_AUCTION', by: 'host', tileIndex: 1 });
   assert.equal(r.state.ownership[1], winner);
   assert.equal(r.state.development[1], 0);
-  assert.equal(player(r.state, winner!).cash, cashBefore - 70, 'the winner pays exactly their own bid');
+  assert.equal(player(r.state, winner!).cash, cashBefore - 100, 'the winner pays exactly their own bid');
   const resolved = eventsOf(r.events, 'AUCTION_RESOLVED')[0]!;
-  assert.deepEqual({ tileIndex: resolved.tileIndex, winner: resolved.winner, winningBid: resolved.winningBid }, { tileIndex: 1, winner, winningBid: 70 });
+  assert.deepEqual({ tileIndex: resolved.tileIndex, winner: resolved.winner, winningBid: resolved.winningBid }, { tileIndex: 1, winner, winningBid: 100 });
 });
 
 // ---------------------------------------------------------------------------
@@ -116,6 +105,7 @@ test('decline-auction: if no one bids, the district stays unowned', () => {
   let r = apply(s, { type: 'DECLINE_DISTRICT', by: id, tileIndex: 1 });
   const eligible = r.state.phase.kind === 'auction' ? r.state.phase.eligible : [];
   for (const p of eligible) r = apply(r.state, { type: 'PASS_BID', by: p, tileIndex: 1 });
+  r = apply(r.state, { type: 'CLOSE_AUCTION', by: 'host', tileIndex: 1 });
   assert.equal(r.state.ownership[1], undefined);
 });
 
@@ -131,6 +121,8 @@ function resolveWithNoBids(s: GameState, id: string, tileIndex: number): { state
     r = apply(r.state, { type: 'PASS_BID', by: p, tileIndex });
     events.push(...r.events);
   }
+  r = apply(r.state, { type: 'CLOSE_AUCTION', by: 'host', tileIndex }); // S18b: closed by the host
+  events.push(...r.events);
   return { state: r.state, events };
 }
 
@@ -182,48 +174,6 @@ test('decline-auction: the declining player can END_TURN after the auction resol
   assert.notEqual(r.state.phase.kind === 'turn' && r.state.phase.activePlayer, id, 'a different player is now active');
   assert.equal(eventsOf(r.events, 'TURN_STARTED').length, 1, 'the NEXT player does get a fresh turn');
   assert.equal(eventsOf(r.events, 'DICE_ROLLED').length, 1);
-});
-
-// ---------------------------------------------------------------------------
-// Bankruptcy's auction behavior is unaffected by this change
-// ---------------------------------------------------------------------------
-
-test('decline-auction: bankruptcy-released auctions still start a genuinely NEW turn for the next active player once resolved (unchanged from Phase C7)', () => {
-  let s = started(3);
-  const [a, b, c] = s.players.map((p) => p.id);
-  s = own(s, a!, 5, 0, 0); // Foundry — fully liquidated already
-  s = pledge(s, 5, true);
-  s = inObligation(s, a!, b!, 9, 50, 0, true);
-  let r = apply(s, { type: 'DECLARE_BANKRUPTCY', by: a! });
-  assert.equal(r.state.phase.kind, 'auction');
-  const eligible = r.state.phase.kind === 'auction' ? r.state.phase.eligible : [];
-  assert.deepEqual([...eligible].sort(), [b, c].sort(), 'the bankrupt player is not eligible');
-
-  r = apply(r.state, { type: 'PASS_BID', by: b!, tileIndex: 5 }, { type: 'PASS_BID', by: c!, tileIndex: 5 });
-  assert.equal(r.state.phase.kind, 'turn');
-  assert.notEqual(r.state.phase.kind === 'turn' && r.state.phase.activePlayer, a, 'the bankrupt player never resumes');
-  assert.equal(eventsOf(r.events, 'TURN_STARTED').length, 1, 'a genuinely new turn begins — unlike a decline\'s resume');
-  assert.equal(eventsOf(r.events, 'DICE_ROLLED').length, 1);
-});
-
-test('decline-auction: multiple bankruptcy-released districts still cascade one at a time, unaffected by the new resume-mode discriminator', () => {
-  let s = started(3);
-  const [a, b, c] = s.players.map((p) => p.id);
-  s = own(s, a!, 1, 0, 0); // Haven
-  s = pledge(s, 1, true);
-  s = own(s, a!, 5, 0, 0); // Foundry
-  s = pledge(s, 5, true);
-  s = inObligation(s, a!, b!, 9, 50, 0, true);
-  let r = apply(s, { type: 'DECLARE_BANKRUPTCY', by: a! });
-  assert.equal(r.state.phase.kind === 'auction' && r.state.phase.tileIndex, 1);
-  assert.deepEqual(r.state.phase.kind === 'auction' ? r.state.phase.queue : null, [5]);
-
-  r = apply(r.state, { type: 'PASS_BID', by: b!, tileIndex: 1 }, { type: 'PASS_BID', by: c!, tileIndex: 1 });
-  assert.equal(r.state.phase.kind === 'auction' && r.state.phase.tileIndex, 5, 'second queued district auctions automatically');
-
-  r = apply(r.state, { type: 'PASS_BID', by: b!, tileIndex: 5 }, { type: 'PASS_BID', by: c!, tileIndex: 5 });
-  assert.equal(r.state.phase.kind, 'turn');
-  assert.notEqual(r.state.phase.kind === 'turn' && r.state.phase.activePlayer, a);
 });
 
 // ---------------------------------------------------------------------------

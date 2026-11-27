@@ -39,7 +39,7 @@ test('view: the viewer sees their own submitted bid', () => {
   assert.equal(view.state.phase.kind === 'auction' && view.state.phase.myBid, 100);
 });
 
-test('view: the viewer cannot see another player\'s submitted bid amount', () => {
+test('view (S18b): bids are public — every viewer sees the current bids and who holds the high bid', () => {
   let s = started(3);
   const [p1, p2] = s.players.map((p) => p.id);
   s = inAuction(s, 5, [p1!, p2!], 62);
@@ -47,7 +47,7 @@ test('view: the viewer cannot see another player\'s submitted bid amount', () =>
 
   const view = projectForPlayer(r.state, p2!);
   assert.equal(view.state.phase.kind === 'auction' && view.state.phase.myBid, null, 'p2 has not bid — sees no bid of their own');
-  assert.ok(view.state.phase.kind === 'auction' && !('bids' in view.state.phase), 'the raw bids record is not present at all in the viewed phase — p1\'s amount is nowhere in p2\'s view');
+  assert.deepEqual(view.state.phase.kind === 'auction' && view.state.phase.bids, { [p1!]: 100 }, 'p1\'s bid is visible to p2 (ascending auction)');
 });
 
 test('view: an eligible player who has not submitted a bid sees no hidden bid amount (myBid is null, not undefined or leaked)', () => {
@@ -59,23 +59,19 @@ test('view: an eligible player who has not submitted a bid sees no hidden bid am
   assert.equal(view.state.phase.kind === 'auction' && view.state.phase.myBid, null);
 });
 
-test('view: an inactive/non-eligible viewer cannot see other players\' hidden bid amounts', () => {
+test('view (S18b): a non-eligible viewer sees the public bids too, and no bid of their own', () => {
   let s = started(3);
   const [p1, p2, p3] = s.players.map((p) => p.id);
-  s = patchPlayer(s, p3!, { active: false }); // p3 is inactive — not eligible for this auction
-  s = inAuction(s, 5, [p1!, p2!], 62);
-  // Only p1 responds — leaving p2 unanswered keeps the auction open so this
-  // test can inspect an in-progress state (both responding would resolve it
-  // automatically, per C7's no-timer design).
+  s = inAuction(s, 5, [p1!, p2!], 62); // p3 not included in eligible — not eligible for this auction
   const r = apply(s, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 100 });
-  assert.equal(r.state.phase.kind, 'auction', 'sanity: the auction is still open (p2 has not responded)');
+  assert.equal(r.state.phase.kind, 'auction', 'sanity: the auction is still open (only the host closes it)');
 
   const view = projectForPlayer(r.state, p3!);
-  assert.equal(view.state.phase.kind === 'auction' && view.state.phase.myBid, null, 'ineligible viewer never bid — sees null, not any real amount');
-  assert.ok(view.state.phase.kind === 'auction' && !('bids' in view.state.phase));
+  assert.equal(view.state.phase.kind === 'auction' && view.state.phase.myBid, null, 'ineligible viewer never bid');
+  assert.deepEqual(view.state.phase.kind === 'auction' && view.state.phase.bids, { [p1!]: 100 });
 });
 
-test('view: eligibility, minimumBid, tileIndex, passed, and queue remain visible unredacted — only bid amounts are hidden', () => {
+test('view: eligibility, minimumBid, tileIndex, passed, and queue remain visible unredacted (S18b: and the bids)', () => {
   let s = started(3);
   const [p1, p2] = s.players.map((p) => p.id);
   s = inAuction(s, 5, [p1!, p2!], 62);
@@ -95,11 +91,11 @@ test('view: eligibility, minimumBid, tileIndex, passed, and queue remain visible
 // After resolution: no leakage remains
 // ---------------------------------------------------------------------------
 
-test('view: after auction resolution, no pre-resolution bid data remains reachable through the projected view', () => {
+test('view: after auction resolution, no auction bid data remains in the projected view', () => {
   let s = started(3);
   const [p1, p2] = s.players.map((p) => p.id);
   s = inAuction(s, 5, [p1!, p2!], 62);
-  let r = apply(s, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 100 }, { type: 'PASS_BID', by: p2!, tileIndex: 5 });
+  let r = apply(s, { type: 'SUBMIT_BID', by: p1!, tileIndex: 5, amount: 100 }, { type: 'PASS_BID', by: p2!, tileIndex: 5 }, { type: 'CLOSE_AUCTION', by: 'host', tileIndex: 5 });
   assert.equal(eventsOf(r.events, 'AUCTION_RESOLVED').length, 1);
 
   const view = projectForPlayer(r.state, p2!);

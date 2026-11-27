@@ -6,7 +6,7 @@ import type { GameEvent } from '../src/engine.ts';
 import { eventsSince } from '../src/adapters/index.ts';
 
 function ev(seq: number): GameEvent {
-  return { seq, round: 1, type: 'TURN_ENDED', player: 'p1' };
+  return { seq, type: 'TURN_ENDED', player: 'p1' };
 }
 
 test('eventsSince: normal range returns only events after the given seq, in order', () => {
