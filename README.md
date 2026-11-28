@@ -1,6 +1,6 @@
 # Fortune District
 
-An original, fast economic multiplayer board game: 2–4 players move around a 24-tile board, buy and develop districts, complete networks, trade, and manage debt and rescue mechanics under a deterministic, authoritative server. Fortune District deliberately does **not** follow a Monopoly / RichUp-style structure.
+An original, fast economic multiplayer board game: 2–4 players move around a 24-tile board, buy and develop districts, complete networks, trade, and manage debt and rescue mechanics under a deterministic, authoritative server. Fortune District is an original design, not derived from any existing board game.
 
 ## Current status
 
