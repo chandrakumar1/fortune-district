@@ -359,6 +359,66 @@ button {
   }
 }
 
+/* S34: the bar's three parts can never be drawn over each other. The brand and the controls on the right keep their
+   size; the centre (round + City Pulse) gets the space between them, centred while it fits ("safe": when it does not,
+   it starts at the left rather than spilling both ways) and clipped at its own edges as a last resort — so a chip can
+   never cover the "?", the theme switch or the sound icon. The 8px padding, cancelled by the negative block margin,
+   keeps the next event's heads-up glow (a 7px ring) inside the clip; the inline margin keeps 8px clear of each side. */
+.topbar-brand,
+.topbar-right {
+  flex: none;
+}
+
+/* …and the round never wraps onto two lines (it did, squeezed, before S34). */
+.topbar-round {
+  flex: none;
+  white-space: nowrap;
+}
+
+.topbar-centre {
+  flex: 1 1 auto;
+  justify-content: safe center;
+  overflow: hidden;
+  padding: 8px;
+  margin: -8px 8px;
+}
+
+/* S34: narrower bars, while an active AND a next event are shown (the widest readout: up to ~650px), let the least-needed
+   text step aside, so the chips stay whole: below 1240px the brand name (the district code already went at 1360px)… */
+@media (max-width: 1239px) {
+  .topbar:has(.pulse-group.is-next) .topbar-brand {
+    display: none;
+  }
+}
+
+/* …and below 1100px the "Pulse" label beside the active chips (solid chips are the active ones; "Next · round N"
+   stays), with tighter spacing in the bar and the theme switch. The district code also steps aside here whenever any
+   pulse is shown. Measured with the longest pair (Technology / Industry in both groups): whole down to ~1020px;
+   narrower than that the clip above still guarantees nothing is drawn over the controls. */
+@media (max-width: 1099px) {
+  .topbar:has(.pulse-readout) .topbar-brand-code {
+    display: none;
+  }
+  .topbar:has(.pulse-group.is-next) .pulse-group.is-active .pulse-label {
+    display: none;
+  }
+  .topbar:has(.pulse-group.is-next) .topbar-centre {
+    gap: 10px;
+  }
+  .topbar:has(.pulse-group.is-next) .pulse-readout {
+    gap: 8px;
+  }
+  .topbar:has(.pulse-group.is-next) {
+    padding: 0 14px;
+  }
+  .topbar:has(.pulse-group.is-next) .topbar-right {
+    gap: 8px;
+  }
+  .topbar:has(.pulse-group.is-next) .theme-switch-option {
+    padding: 4px 6px;
+  }
+}
+
 .main-layout {
   flex: 1;
   display: grid;
@@ -2102,14 +2162,64 @@ button.trade-district {
   padding: 10px 24px;
 }
 
+/* S33: error banners — a fixed overlay in the bottom-right corner, just above the bottom bar, so nothing in the S10
+   layout moves. Not under the top bar: there it covered the action panel's turn status ("Your turn" / "Waiting for…");
+   here it covers at most the oldest lines of Recent moves. At most two (one connection, one action), each dismissable.
+   Opaque, so the text keeps its contrast over whatever is beneath (the danger-on-tinted-surface pairing of
+   .trade-completion.is-theirs). */
+.alert-stack {
+  position: fixed;
+  bottom: 52px;
+  right: 16px;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: min(340px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
 .alert {
-  margin: 0 24px;
-  padding: 10px 14px;
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 8px 8px 14px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface-raised));
   border: 1px solid var(--danger);
   color: var(--danger);
   font-size: 13px;
+  line-height: 1.4;
+  box-shadow: var(--shadow-panel);
+}
+
+.alert-text {
+  flex: 1;
+  padding-top: 2px;
+  overflow-wrap: anywhere;
+}
+
+.alert-dismiss {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.alert-dismiss:hover {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.alert-dismiss:focus-visible {
+  outline: 2px solid var(--danger);
+  outline-offset: 1px;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -3393,4 +3503,69 @@ button.trade-district {
 .result-panel.has-rematch .action-button {
   padding-top: 7px;
   padding-bottom: 7px;
+}
+
+/* ====================================================================== */
+/* S34 — no dead ends: the way back when the connection is lost.          */
+/* ====================================================================== */
+
+/* In the lobby: the dead roster and Ready/Start controls give way to one line and the route back. */
+.lobby-lost {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.lobby-lost-text {
+  margin: 0;
+  color: var(--text);
+  font-size: 14px;
+}
+
+.action-button.lobby-back {
+  justify-content: center;
+}
+
+/* Elsewhere (mid-match, or before any screen): a fixed overlay — nothing in the layout moves. Above the error banners
+   (70), below the rules card (100). */
+.connection-lost-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(8, 18, 14, 0.62);
+}
+
+.connection-lost {
+  width: min(400px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--surface);
+  color: var(--text);
+  border: 3px solid var(--frame);
+  border-radius: 12px;
+  box-shadow: var(--shadow-panel);
+  padding: 20px 24px;
+}
+
+.connection-lost-title {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.connection-lost-body {
+  margin: 0 0 4px;
+  color: var(--text-dim);
+  font-size: 14px;
+}
+
+.connection-lost .back-to-lobby {
+  margin-top: 0;
 }

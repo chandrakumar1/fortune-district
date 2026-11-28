@@ -63,3 +63,27 @@ export async function rejoinMatch(client: ClientLike, session: ClientSession, ro
     throw err;
   }
 }
+
+/**
+ * S33: Colyseus's error code for a room id that cannot be joined (`ErrorCode.MATCHMAKE_INVALID_ROOM_ID`). Our server
+ * passes it through as the HTTP status of the matchmaking request, and the SDK surfaces it as the error's `code`.
+ */
+export const ROOM_NOT_FOUND_CODE = 522;
+
+/**
+ * S33: did a join/rejoin fail because the room no longer exists? The server says `room "<id>" not found` or
+ * `room "<id>" has been disposed.` (code 522). The same code is used for a *locked* room, which still exists — that
+ * one is not "not found".
+ */
+export function isRoomNotFound(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : typeof err === 'object' && err !== null && 'message' in err ? String((err as { message: unknown }).message) : String(err);
+  if (/\bnot found\b|has been disposed/i.test(message)) return true;
+  const code = typeof err === 'object' && err !== null && 'code' in err ? (err as { code: unknown }).code : undefined;
+  return code === ROOM_NOT_FOUND_CODE && !/locked/i.test(message);
+}
+
+/** S33: the text a connection banner shows for a failed join/rejoin. A vanished room is said plainly, without its id. */
+export function connectionErrorText(err: unknown): string {
+  if (isRoomNotFound(err)) return 'That room no longer exists.';
+  return err instanceof Error ? err.message : String(err);
+}

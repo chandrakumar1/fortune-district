@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 
 import { deriveSessionDisplay } from './adapters/sessionDisplay.ts';
 import type { DevelopOption, DevelopmentPreview, IncomingTradeOfferView, TradeOfferView, MatchRankingEntry, OwnedProperty, SessionDisplay } from './adapters/sessionDisplay.ts';
@@ -11,9 +11,9 @@ import { BoardHost } from './game/BoardHost.tsx';
 import { seatColorHex, seatFillHex } from './game/boardStyles.ts';
 import { createColyseusClient } from './net/colyseus.ts';
 import { SERVER_URL } from './config.ts';
-import { createMatch, joinMatch, joinRematch, rejoinMatch } from './net/connect.ts';
+import { connectionErrorText, createMatch, isRoomNotFound, joinMatch, joinRematch, rejoinMatch } from './net/connect.ts';
 import { ClientSession } from './net/session.ts';
-import type { RematchInvite } from './net/session.ts';
+import type { RematchInvite, SessionSnapshot } from './net/session.ts';
 import { createSessionStorageTokenStore } from './net/tokenStore.ts';
 import type { RoomLike } from './net/transport.ts';
 import type { ClientTradeOffer } from './protocol.ts';
@@ -21,6 +21,8 @@ import { categoryColorVar, categoryGlyph } from './ui/category.ts';
 import { BID_CHANGE_GUARD_MS, BID_STEPS, THEME_PREFS, isAuctionUrgent, isLowTime, prefersReducedMotion, readMuted, shouldShowRulesOnFirstRun, writeMuted, writeRulesSeen } from './ui/controls.ts';
 import { rulesSections } from './adapters/rulesCard.ts';
 import { rematchView } from './adapters/rematch.ts';
+import { NO_BANNERS, bannerActionsFor, bannerText, bannersReducer, isConnectionLost, msUntilExpiry } from './adapters/banners.ts';
+import type { Banner } from './adapters/banners.ts';
 import type { ThemePref } from './ui/controls.ts';
 import { setThemePref, useTheme } from './ui/theme.ts';
 import { auctionStanding, stillBidding } from './adapters/auctionStatus.ts';
@@ -346,7 +348,14 @@ function describeEvent(rawEvent: GameEvent, players: Readonly<Record<PlayerId, {
 export function App() {
   const [display, setDisplay] = useState<SessionDisplay | null>(null);
   const [room, setRoom] = useState<RoomInfo | null>(null);
+  // `connectError`: the connection is currently failed (gates "Connecting…" and the results screen's way back). What the
+  // player SEES is the S33 banners below — transient, one per class, dismissable.
   const [connectError, setConnectError] = useState<string | null>(null);
+  const [banners, dispatchBanners] = useReducer(bannersReducer, NO_BANNERS);
+  const reportConnectionError = (message: string) => {
+    setConnectError(message);
+    dispatchBanners({ type: 'raise', kind: 'connection', message, now: Date.now() });
+  };
   const roomRef = useRef<RoomLike | null>(null);
   const sessionRef = useRef<ClientSession | null>(null);
   // S18: bumping this re-runs the connection effect below — leave the current room, join a fresh lobby.
@@ -372,10 +381,24 @@ export function App() {
     sessionRef.current = session;
     const client = createColyseusClient(SERVER_URL);
     const displayName = `Player-${Math.floor(Math.random() * 1000)}`;
+    /** S33: the room is gone — forget it (and its rejoin token), so nothing shows or retries a room that no longer exists. */
+    const forgetRoom = () => {
+      roomRef.current = null;
+      setRoom(null);
+      session.clearRejoinToken();
+    };
 
+    let previousSnapshot: SessionSnapshot | null = null;
     const unsubscribe = session.onChange((snapshot) => {
       if (cancelled) return;
       setDisplay(deriveSessionDisplay(snapshot));
+      // S33: a REJECTED raises (or replaces) the action banner; any VIEW clears every banner — and a stale connection error.
+      const bannerActions = bannerActionsFor(previousSnapshot, snapshot, Date.now());
+      previousSnapshot = snapshot;
+      for (const action of bannerActions) {
+        dispatchBanners(action);
+        if (action.type === 'viewReceived') setConnectError(null);
+      }
 
       // Auto-rejoin (docs/SERVER_PROTOCOL.md §6): a drop reserves the seat
       // server-side; rejoinMatch rebinds it with the token ClientSession
@@ -386,12 +409,20 @@ export function App() {
         roomRef.current = null;
         rejoinMatch(client, session, roomId)
           .then((rejoined) => {
-            if (cancelled || !rejoined) return;
+            if (cancelled) return;
+            if (!rejoined) {
+              // S34: nothing to rejoin with (no stored token) — the room is lost to us; say so, and offer the way back.
+              forgetRoom();
+              reportConnectionError('The connection to the room was lost.');
+              return;
+            }
             roomRef.current = rejoined;
             setRoom({ roomId: rejoined.roomId, sessionId: rejoined.sessionId });
           })
           .catch((err: unknown) => {
-            if (!cancelled) setConnectError(err instanceof Error ? err.message : String(err));
+            if (cancelled) return;
+            if (isRoomNotFound(err)) forgetRoom();
+            reportConnectionError(connectionErrorText(err));
           });
       }
     });
@@ -428,14 +459,17 @@ export function App() {
       .catch((err: unknown) => {
         if (cancelled) return;
         setQuickPending(false);
+        if (isRoomNotFound(err)) forgetRoom();
         if (rematch) {
           // S30: the rematch room could not be joined (it closed, or the ticket was refused) — say so, back to a lobby.
           setRematchJoining(false);
-          setConnectError(`The rematch could not be joined (${err instanceof Error ? err.message : String(err)}). Back to the main menu instead.`);
+          // S34: banner only (we are already on our way to a fresh lobby — not a lost connection), and it survives that
+          // lobby's first VIEW; it still leaves after 6 s.
+          dispatchBanners({ type: 'raise', kind: 'connection', message: `The rematch could not be joined (${err instanceof Error ? err.message : String(err)}). Back to the main menu instead.`, now: Date.now(), keepOnView: true });
           setConnection((c) => c + 1);
           return;
         }
-        setConnectError(err instanceof Error ? err.message : String(err));
+        reportConnectionError(connectionErrorText(err));
       });
 
     return () => {
@@ -503,24 +537,27 @@ export function App() {
   /** The one place PROPOSE_TRADE is ever constructed — directly in the real wire shape, never via `Command`/`sendCommand`. See `ProposeTradeInput`'s own doc comment for why. */
   const sendProposeTrade = (input: ProposeTradeInput) => roomRef.current?.send('COMMAND', { command: { type: 'PROPOSE_TRADE', ...input } });
 
+  // S33: each banner leaves BANNER_TIMEOUT_MS after it was raised (timers re-armed whenever the set changes).
+  useEffect(() => {
+    const now = Date.now();
+    const timers = banners.banners.map((b) => setTimeout(() => dispatchBanners({ type: 'dismiss', id: b.id }), msUntilExpiry(b, now)));
+    return () => timers.forEach(clearTimeout);
+  }, [banners]);
+  const dismissBanner = (id: number) => dispatchBanners({ type: 'dismiss', id });
+
   const inMatch = display?.gamePhase === 'turn' || display?.gamePhase === 'obligation' || display?.gamePhase === 'auction' || display?.gamePhase === 'ended';
+  // S34: the connection failed and is not coming back by itself (a failed join or rejoin, and no live room) — every
+  // screen then offers "Back to main menu". `connectError` is cleared by any VIEW, so a recovered connection never shows it.
+  const roomLost = isConnectionLost(connectError, display?.connectionState);
+  const lobbyShown = display?.roomPhase === 'lobby' && !rematchJoining;
 
   return (
     <div className="app-shell">
       {!display && !connectError && <p className="status-line">Connecting to Fortune District…</p>}
-      {connectError && (
-        <p className="alert" role="alert">
-          Connection error: {connectError}
-        </p>
-      )}
-      {display?.lastRejected && (
-        <p className="alert" role="alert">
-          {display.lastRejected.message}
-        </p>
-      )}
+      <BannerStack banners={banners.banners} onDismiss={dismissBanner} />
 
       {display?.roomPhase === 'lobby' && rematchJoining && <RematchStarting display={display} />}
-      {display?.roomPhase === 'lobby' && !rematchJoining && <Lobby display={display} room={room} onReady={sendReady} onStart={sendStart} onStartWithBots={sendStartWithBots} onQuickMatch={quickMatch} quickPending={quickPending} onOpenRules={openRules} />}
+      {display?.roomPhase === 'lobby' && !rematchJoining && <Lobby display={display} room={room} onReady={sendReady} onStart={sendStart} onStartWithBots={sendStartWithBots} onQuickMatch={quickMatch} quickPending={quickPending} onOpenRules={openRules} onBackToMenu={roomLost ? backToLobby : undefined} />}
       {display && inMatch && <MatchScreen display={display} room={room} sessionRef={sessionRef} onCommand={sendCommand} onProposeTrade={sendProposeTrade} onBackToLobby={backToLobby} onOpenRules={openRules} onRematch={sendRematch} />}
       {/* S18: the server closes a finished room after a grace period — offer the way back instead of a dead screen. */}
       {connectError && display?.gamePhase === 'ended' && (
@@ -528,11 +565,54 @@ export function App() {
           Back to main menu
         </button>
       )}
+      {/* S34: no dead ends — a lost connection anywhere else (mid-match, or no screen at all) offers the same way back. */}
+      {roomLost && !lobbyShown && display?.gamePhase !== 'ended' && <ConnectionLost inMatch={inMatch} onBackToMenu={backToLobby} />}
       {rulesOpen && <RulesCard onClose={closeRules} />}
     </div>
   );
 }
 
+/**
+ * S34: the way back when the connection is lost outside the lobby — mid-match (the room is gone) or before any screen
+ * (the server could not be reached). A fixed overlay, so nothing in the layout moves; "Back to main menu" makes a fresh
+ * connection, so it also serves as "try again".
+ */
+function ConnectionLost({ inMatch, onBackToMenu }: { readonly inMatch: boolean; readonly onBackToMenu: () => void }) {
+  return (
+    <div className="connection-lost-backdrop">
+      <div className="connection-lost" role="alertdialog" aria-labelledby="connection-lost-title">
+        <h2 id="connection-lost-title" className="connection-lost-title">
+          {inMatch ? 'This match’s connection was lost' : 'Fortune District could not be reached'}
+        </h2>
+        <p className="connection-lost-body">{inMatch ? 'The room is no longer available.' : 'Check your connection, then try again.'}</p>
+        <button type="button" className="action-button primary back-to-lobby" onClick={onBackToMenu} autoFocus>
+          Back to main menu
+        </button>
+      </div>
+    </div>
+  );
+}
+
+
+/**
+ * S33 — the error banners: at most two (one connection, one action), a fixed overlay under the top bar so nothing in
+ * the layout moves, each with its own dismiss control.
+ */
+function BannerStack({ banners, onDismiss }: { readonly banners: readonly Banner[]; readonly onDismiss: (id: number) => void }) {
+  if (banners.length === 0) return null;
+  return (
+    <div className="alert-stack">
+      {banners.map((b) => (
+        <div key={b.id} className={`alert alert-${b.kind}`} role="alert">
+          <span className="alert-text">{bannerText(b)}</span>
+          <button type="button" className="alert-dismiss" onClick={() => onDismiss(b.id)} aria-label="Dismiss this message" title="Dismiss">
+            ×
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /** S9c: a bot seat is always labelled — the UI never presents a bot as a human. */
 function BotMarker() {
@@ -552,6 +632,7 @@ function Lobby({
   onQuickMatch,
   quickPending = false,
   onOpenRules,
+  onBackToMenu,
 }: {
   readonly display: SessionDisplay;
   readonly room: RoomInfo | null;
@@ -563,6 +644,8 @@ function Lobby({
   readonly quickPending?: boolean;
   /** S29: opens the rules card. */
   readonly onOpenRules?: () => void;
+  /** S34: set when this lobby's room is gone — the lobby then offers the way back instead of dead controls. */
+  readonly onBackToMenu?: (() => void) | undefined;
 }) {
   const players = display.players ?? {};
   const entries = Object.entries(players) as [PlayerId, (typeof players)[PlayerId]][];
@@ -591,48 +674,60 @@ function Lobby({
         </div>
       )}
       {onQuickMatch && <h2 className="lobby-subhead">Play with friends</h2>}
-      <p className="status-line" style={{ padding: 0 }}>
-        {display.connectionState} {room ? `· room ${room.roomId}` : ''}
-      </p>
-      <p>
-        You are <strong>{self?.displayName ?? display.playerId}</strong>
-        {isCreator ? (
-          <span className="identity-badge" style={{ marginLeft: 8 }}>
-            HOST
-          </span>
-        ) : null}
-      </p>
-      <ul className="lobby-roster">
-        {entries.map(([id, p]) => (
-          <li key={id}>
-            <span>
-              {id === display.creator ? <span className="host-mark">★ </span> : null}
-              {p.displayName}
-              {p.bot && <BotMarker />}
-            </span>
-            <span>
-              {p.connected ? 'connected' : 'disconnected'} · {p.ready ? 'ready' : 'not ready'}
-            </span>
-          </li>
-        ))}
-      </ul>
-      <div className="action-group">
-        <button type="button" className="action-button primary" onClick={() => onReady(!(self?.ready ?? false))}>
-          {self?.ready ? 'Unready' : 'Ready up'}
-        </button>
-        {isCreator && (
-          <button type="button" className="action-button primary" onClick={onStart} disabled={!canStart}>
-            <span>Start match</span>
-            {!canStart && <span className="value">{`needs ${MIN_PLAYERS}+ ready`}</span>}
+      {onBackToMenu ? (
+        // S34: this lobby's room is gone — its roster and Ready/Start controls are dead, so show the way back instead.
+        <div className="lobby-lost" role="status">
+          <p className="lobby-lost-text">This room no longer exists.</p>
+          <button type="button" className="action-button primary lobby-back" onClick={onBackToMenu}>
+            Back to main menu
           </button>
-        )}
-        {isCreator && (
-          <button type="button" className="action-button secondary" onClick={onStartWithBots} disabled={!canStartWithBots}>
-            <span>Start with bots</span>
-            <span className="value">{canStartWithBots ? `fills ${MAX_PLAYERS - entries.length} seat${MAX_PLAYERS - entries.length === 1 ? '' : 's'}` : !everyoneReady ? 'ready up first' : 'room full'}</span>
+        </div>
+      ) : (
+        <>
+        <p className="status-line" style={{ padding: 0 }}>
+          {display.connectionState} {room ? `· room ${room.roomId}` : ''}
+        </p>
+        <p>
+          You are <strong>{self?.displayName ?? display.playerId}</strong>
+          {isCreator ? (
+            <span className="identity-badge" style={{ marginLeft: 8 }}>
+              HOST
+            </span>
+          ) : null}
+        </p>
+        <ul className="lobby-roster">
+          {entries.map(([id, p]) => (
+            <li key={id}>
+              <span>
+                {id === display.creator ? <span className="host-mark">★ </span> : null}
+                {p.displayName}
+                {p.bot && <BotMarker />}
+              </span>
+              <span>
+                {p.connected ? 'connected' : 'disconnected'} · {p.ready ? 'ready' : 'not ready'}
+              </span>
+            </li>
+          ))}
+        </ul>
+        <div className="action-group">
+          <button type="button" className="action-button primary" onClick={() => onReady(!(self?.ready ?? false))}>
+            {self?.ready ? 'Unready' : 'Ready up'}
           </button>
-        )}
-      </div>
+          {isCreator && (
+            <button type="button" className="action-button primary" onClick={onStart} disabled={!canStart}>
+              <span>Start match</span>
+              {!canStart && <span className="value">{`needs ${MIN_PLAYERS}+ ready`}</span>}
+            </button>
+          )}
+          {isCreator && (
+            <button type="button" className="action-button secondary" onClick={onStartWithBots} disabled={!canStartWithBots}>
+              <span>Start with bots</span>
+              <span className="value">{canStartWithBots ? `fills ${MAX_PLAYERS - entries.length} seat${MAX_PLAYERS - entries.length === 1 ? '' : 's'}` : !everyoneReady ? 'ready up first' : 'room full'}</span>
+            </button>
+          )}
+        </div>
+        </>
+      )}
     </section>
   );
 }
