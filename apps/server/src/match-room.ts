@@ -22,7 +22,7 @@ import type { RematchPlan } from './match-session.ts';
 import { newRematchCredential } from './session.ts';
 import { isOriginAllowed, readServerConfig } from './config.ts';
 import type { ServerConfig } from './config.ts';
-import { MissingIpHeaderWarner, RoomCreationLimiter, clientIpDebugLine, resolveClientIp } from './limits.ts';
+import { LOBBY_TIMEOUT_MS, MAX_ROOMS, MissingIpHeaderWarner, RoomCreationLimiter, clientIpDebugLine, resolveClientIp } from './limits.ts';
 import { MatchMetrics } from './metrics.ts';
 
 /**
@@ -155,7 +155,13 @@ export const MATCHMAKE_REFUSAL = {
   ORIGIN_REFUSED: 403,
   /** This address has created too many rooms recently (limits.ts ROOM_CREATION_LIMIT). */
   ROOM_LIMIT: 429,
+  /** S37: the process already holds MAX_ROOMS rooms (limits.ts). */
+  SERVER_FULL: 503,
 } as const;
+
+/** S37: rooms that passed onCreate and have not yet been disposed, in this process (against MAX_ROOMS). */
+let liveRooms = 0;
+export const liveRoomCount = (): number => liveRooms;
 
 let roomCounter = 0;
 
@@ -177,6 +183,10 @@ export class MatchRoom extends Room {
   #matchStartedAt: number | null = null;
   #secondHumanCounted = false;
   #rematchWindowsCounted = 0;
+  /** S37: whether this room holds one of the MAX_ROOMS slots (set in onCreate, released once in onDispose). */
+  #countedLive = false;
+  /** S37: the lobby timeout (LOBBY_TIMEOUT_MS after creation), until the match starts or the room is disposed. */
+  #lobbyTimer: ReturnType<Clock['setTimeout']> | null = null;
 
   /** Overridden by tests to inject a FakeClock. Production: real time. */
   protected createClock(): Clock {
@@ -213,16 +223,19 @@ export class MatchRoom extends Room {
     // (Read before the pending-rematch lookup below, which consumes the key.)
     const creator = (options as Record<string, unknown>)[CREATOR_ADDRESS];
     const createdForRematch = typeof options.rematchKey === 'string' && pendingRematches.has(options.rematchKey);
-    if (activeConfig().production) {
-      // S37: Colyseus hands onCreate a merged copy (always an object), so a client create whose options were not an
-      // object shows here only as a missing address — onAuth stamps every object. Only a server-made rematch room
-      // (valid rematchKey) may have none; anything else would escape the per-address count, so it is refused.
-      if (typeof creator !== 'string') {
-        if (!createdForRematch) throw new ServerError(MATCHMAKE_REFUSAL.MALFORMED, 'Malformed request.');
-      } else if (!roomLimiter.tryCreate(creator)) {
-        throw new ServerError(MATCHMAKE_REFUSAL.ROOM_LIMIT, 'Too many new rooms from your network — try again in a few minutes.');
-      }
+    const production = activeConfig().production;
+    // S37: Colyseus hands onCreate a merged copy (always an object), so a client create whose options were not an
+    // object shows here only as a missing address — onAuth stamps every object. Only a server-made rematch room
+    // (valid rematchKey) may have none; anything else would escape the per-address count, so it is refused.
+    if (production && typeof creator !== 'string' && !createdForRematch) throw new ServerError(MATCHMAKE_REFUSAL.MALFORMED, 'Malformed request.');
+    // S37: the process-wide cap, checked before the per-address count so a refusal here costs the creator nothing. A
+    // refused rematch room lands in createRematch's catch → session.rematchFailed().
+    if (liveRooms >= MAX_ROOMS) throw new ServerError(MATCHMAKE_REFUSAL.SERVER_FULL, 'Server is full — try again shortly.');
+    if (production && typeof creator === 'string' && !roomLimiter.tryCreate(creator)) {
+      throw new ServerError(MATCHMAKE_REFUSAL.ROOM_LIMIT, 'Too many new rooms from your network — try again in a few minutes.');
     }
+    liveRooms++;
+    this.#countedLive = true;
     // S32: counted once the room is allowed to exist.
     roomMetrics.roomCreated(createdForRematch ? 'rematch' : typeof creator === 'string' ? 'player' : 'other');
     this.maxClients = 4;
@@ -230,6 +243,11 @@ export class MatchRoom extends Room {
     // Colyseus-enforced per-client rate limit: exceeding it forcibly closes that client (it may rejoin by token).
     this.maxMessagesPerSecond = MAX_MESSAGES_PER_SECOND;
     this.#gameClock = this.createClock();
+    // S37: a lobby that never starts is closed LOBBY_TIMEOUT_MS after creation (cleared when the match starts).
+    this.#lobbyTimer = this.#gameClock.setTimeout(() => {
+      this.#lobbyTimer = null;
+      if (this.session.roomPhase === 'lobby') void this.disconnect();
+    }, LOBBY_TIMEOUT_MS);
     const seed = this.seedAllowed() && typeof options.seed === 'number' && Number.isInteger(options.seed) ? options.seed : undefined;
     const matchId = this.roomId ?? `match-${++roomCounter}`;
     // S30: a rematch room — known only by a server-made key. Hidden from matchmaking at once, and kept alive (not
@@ -361,7 +379,18 @@ export class MatchRoom extends Room {
     this.#unbind(client);
   }
 
+  #clearLobbyTimer(): void {
+    if (this.#lobbyTimer !== null) this.#gameClock.clearTimeout(this.#lobbyTimer);
+    this.#lobbyTimer = null;
+  }
+
   override onDispose(): void {
+    this.#clearLobbyTimer(); // S37: never left armed (a real 20-minute timer would also hold the process open)
+    // S37: only a room that onCreate counted frees a slot (a refused one is disposed too, but was never counted).
+    if (this.#countedLive) {
+      this.#countedLive = false;
+      liveRooms--;
+    }
     // S31: a room refused in onCreate (room-creation limit) is disposed before it ever had a session.
     (this.session as MatchSession | undefined)?.dispose();
     this.#clients.clear();
@@ -404,6 +433,7 @@ export class MatchRoom extends Room {
     const phase = this.session.roomPhase;
     if (!this.#started && phase !== 'lobby') {
       this.#started = true;
+      this.#clearLobbyTimer(); // S37: a started match is never closed by the lobby timeout
       this.#matchStartedAt = this.#gameClock.now(); // S32
       roomMetrics.matchStarted(this.session.isRematchRoom);
       this.autoDispose = false;

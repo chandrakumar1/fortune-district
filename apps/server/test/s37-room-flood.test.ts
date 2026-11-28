@@ -9,16 +9,24 @@
  *    resolution per matchmaking request. The key is the IPv4 address, or an IPv6 address's /64 — one customer holds a
  *    whole /64 and can rotate through it without forging anything. With TRUSTED_IP_HEADER set, a request without it
  *    logs a warning, at most once a minute (it would otherwise silently share the "unknown" bucket).
+ * 3. At most MAX_ROOMS (100) rooms exist at once; past it a create gets 503, and a disposed room frees its slot. A
+ *    rematch refused at the cap reopens the finished room's "Play again" choice (session.rematchFailed).
+ * 4. A room still in its lobby LOBBY_TIMEOUT_MS (20 min) after creation is closed; a started match never is.
+ * 5. The room-creation limiter tracks at most MAX_TRACKED_ADDRESSES addresses: expired ones go first, then the least
+ *    recently seen.
  */
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { matchMaker } from '@colyseus/core';
+import { Client } from '@colyseus/sdk';
+
+import { FakeClock } from '../src/clock.ts';
 
 import { readServerConfig } from '../src/config.ts';
 import type { ServerConfig } from '../src/config.ts';
-import { MAX_CLIENT_IP_LENGTH, MISSING_IP_HEADER_WARN_INTERVAL_MS, MissingIpHeaderWarner, RoomCreationLimiter, clientIpDebugLine, limiterKey, resolveClientIp } from '../src/limits.ts';
-import { MATCHMAKE_REFUSAL, prepareRematch } from '../src/match-room.ts';
+import { LOBBY_TIMEOUT_MS, MAX_CLIENT_IP_LENGTH, MAX_ROOMS, MAX_TRACKED_ADDRESSES, MISSING_IP_HEADER_WARN_INTERVAL_MS, MissingIpHeaderWarner, RoomCreationLimiter, clientIpDebugLine, limiterKey, resolveClientIp } from '../src/limits.ts';
+import { MATCHMAKE_REFUSAL, MatchRoom, liveRoomCount, prepareRematch } from '../src/match-room.ts';
 import { boundPort, createMatchServer } from '../src/server.ts';
 
 const OK_ORIGIN = 'https://play.example.com';
@@ -212,4 +220,203 @@ test('S37.2 server: TRUSTED_IP_HEADER set but missing from requests → one warn
   assert.equal(warnings().length, 1, 'five requests without a usable value → one warning');
   assert.match(warnings()[0]!, /"cf-connecting-ip"/);
   assert.doesNotMatch(warnings()[0]!, /198\.51\.100\.9/, 'the warning carries no address');
+});
+
+test('S37.3 MAX_ROOMS: the 101st concurrent room gets 503 (charged to nobody); disposing one frees a slot; a rematch is refused the same way', async () => {
+  assert.equal(MAX_ROOMS, 100);
+  // Same address throughout, allowed exactly MAX_ROOMS + 1 creations: had the 503 been charged, the create after the
+  // freed slot would be its 102nd and get 429 instead of 200.
+  const server = createMatchServer({ gracefullyShutdown: false, config: PRODUCTION, roomLimiter: new RoomCreationLimiter({ max: MAX_ROOMS + 1, windowMs: 600_000 }) });
+  await server.listen(0);
+  const base = `http://127.0.0.1:${boundPort(server)!}`;
+  const create = async () => {
+    const res = await fetch(`${base}/matchmake/create/match`, { method: 'POST', headers: { origin: OK_ORIGIN, 'content-type': 'application/json', 'x-forwarded-for': '198.51.100.9' }, body: '{}' });
+    const body = (await res.json().catch(() => ({}))) as { roomId?: string; room?: { roomId?: string }; error?: string };
+    return { status: res.status, roomId: body.roomId ?? body.room?.roomId, error: body.error };
+  };
+  try {
+    assert.equal(liveRoomCount(), 0, 'nothing left over from earlier tests');
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_ROOMS; i++) {
+      const r = await create();
+      assert.equal(r.status, 200, `room ${i + 1}`);
+      ids.push(r.roomId!);
+    }
+    assert.equal(liveRoomCount(), MAX_ROOMS);
+
+    const refused = await create();
+    assert.equal(refused.status, MATCHMAKE_REFUSAL.SERVER_FULL, 'the 101st → 503');
+    assert.equal(refused.error, 'Server is full — try again shortly.');
+    assert.equal(liveRoomCount(), MAX_ROOMS, 'a refused room never holds a slot');
+
+    // A server-made rematch room is refused too (createRematch's catch → session.rematchFailed()).
+    const { key } = prepareRematch({ humans: [{ playerId: 'p1', displayName: 'Ana' }], botNames: [], seatCount: 2 });
+    await assert.rejects(matchMaker.createRoom('match', { rematchKey: key }), (e: { code?: number }) => e.code === MATCHMAKE_REFUSAL.SERVER_FULL);
+
+    await matchMaker.getLocalRoomById(ids[0]!)!.disconnect();
+    assert.equal(liveRoomCount(), MAX_ROOMS - 1, 'disposing a room frees its slot');
+    assert.equal((await create()).status, 200, 'and the slot can be used again — the 503 cost the address nothing');
+    assert.equal((await create()).status, MATCHMAKE_REFUSAL.SERVER_FULL, 'full again');
+  } finally {
+    await server.gracefullyShutdown(false).catch(() => undefined);
+  }
+  assert.equal(liveRoomCount(), 0, 'shutdown disposes every room and frees every slot');
+});
+
+/** A real room on a FakeClock the test drives (so a whole match can be played out on timeouts in a moment). */
+class FakeClockRoom extends MatchRoom {
+  static readonly clocks = new Map<string, FakeClock>();
+  protected override createClock(): FakeClock {
+    const clock = new FakeClock(7_000_000);
+    FakeClockRoom.clocks.set(this.roomId, clock);
+    return clock;
+  }
+}
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+async function waitFor<T>(fn: () => T | undefined, what: string, timeoutMs = 4000): Promise<T> {
+  const start = Date.now();
+  for (;;) {
+    const v = fn();
+    if (v !== undefined) return v;
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);
+    await sleep(5);
+  }
+}
+type Presence = { phase: string; rematch?: { starting: boolean } };
+
+test('S37.3 a rematch refused at the cap reaches session.rematchFailed(): the player gets the "Play again" choice back, and it works once a slot is free', async () => {
+  const server = createMatchServer({ gracefullyShutdown: false, roomClass: FakeClockRoom, config: { port: 0, production: false, allowedOrigins: [] } });
+  await server.listen(0);
+  const port = boundPort(server)!;
+  try {
+    assert.equal(liveRoomCount(), 0);
+    // Ana plays a match with bots to the end (every turn timing out on the room's fake clock).
+    const room = await new Client(`ws://127.0.0.1:${port}`).create('match', { displayName: 'Ana' });
+    room.reconnection.enabled = false;
+    const inbox: { type: string; payload: unknown }[] = [];
+    room.onMessage('*', (type: string | number, payload: unknown) => inbox.push({ type: String(type), payload }));
+    const presences = () => inbox.filter((m) => m.type === 'VIEW').map((m) => (m.payload as { envelope: { presence: Presence } }).envelope.presence);
+    await waitFor(() => (inbox.some((m) => m.type === 'WELCOME') ? true : undefined), 'WELCOME');
+    room.send('READY', { ready: true });
+    room.send('START', { fillWithBots: true });
+    await waitFor(() => (presences().at(-1)?.phase === 'playing' ? true : undefined), 'match started');
+    const live = matchMaker.getLocalRoomById(room.roomId) as unknown as MatchRoom;
+    const clock = FakeClockRoom.clocks.get(room.roomId)!;
+    for (let i = 0; i < 20_000 && live.session.roomPhase !== 'finished'; i++) clock.advance(20_000);
+    assert.equal(live.session.roomPhase, 'finished');
+    await waitFor(() => (presences().at(-1)?.phase === 'finished' ? true : undefined), 'finished view');
+
+    // Fill the server to the cap with other rooms.
+    const fillers: string[] = [];
+    while (liveRoomCount() < MAX_ROOMS) {
+      const res = await fetch(`http://127.0.0.1:${port}/matchmake/create/match`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      const body = (await res.json()) as { roomId?: string; room?: { roomId?: string } };
+      assert.equal(res.status, 200);
+      fillers.push((body.roomId ?? body.room?.roomId)!);
+    }
+
+    // "Play again" — Ana is the only human, so it resolves at once; the rematch room is refused (503).
+    const before = presences().length;
+    room.send('REMATCH', { accept: true });
+    await waitFor(() => (presences().slice(before).some((p) => p.rematch?.starting) ? true : undefined), 'rematch starting');
+    const back = await waitFor(() => {
+      const after = presences().slice(before);
+      const startingAt = after.findIndex((p) => p.rematch?.starting);
+      return startingAt >= 0 && after.slice(startingAt + 1).some((p) => p.phase === 'finished' && p.rematch === undefined) ? after.at(-1) : undefined;
+    }, 'the choice reopened');
+    assert.equal(back!.phase, 'finished', 'still the finished match — its results and choice, not a dead end');
+    assert.equal(back!.rematch, undefined, 'no rematch in progress: "Play again" is offered again');
+    assert.equal(live.session.rematchEndsAt, null, 'session.rematchFailed() cleared the attempt');
+    assert.equal(inbox.some((m) => m.type === 'REMATCH_READY'), false, 'no ticket to a room that does not exist');
+    assert.equal(liveRoomCount(), MAX_ROOMS, 'the refused rematch room holds no slot');
+
+    // Once a slot frees up, the same choice works.
+    await matchMaker.getLocalRoomById(fillers[0]!)!.disconnect();
+    room.send('REMATCH', { accept: true });
+    const ready = await waitFor(() => inbox.find((m) => m.type === 'REMATCH_READY'), 'REMATCH_READY');
+    assert.equal(typeof (ready.payload as { roomId: string }).roomId, 'string');
+    await room.leave().catch(() => undefined);
+  } finally {
+    await server.gracefullyShutdown(false).catch(() => undefined);
+  }
+});
+
+test('S37.4 lobby timeout: a room still in its lobby 20 minutes after creation is closed (its player is disconnected, its slot freed); a started match is not', async () => {
+  assert.equal(LOBBY_TIMEOUT_MS, 20 * 60_000);
+  const server = createMatchServer({ gracefullyShutdown: false, roomClass: FakeClockRoom, config: { port: 0, production: false, allowedOrigins: [] } });
+  await server.listen(0);
+  const port = boundPort(server)!;
+  const open = async (name: string) => {
+    const room = await new Client(`ws://127.0.0.1:${port}`).create('match', { displayName: name });
+    room.reconnection.enabled = false;
+    const leaves: number[] = [];
+    const inbox: string[] = [];
+    room.onLeave((code: number) => leaves.push(code));
+    room.onMessage('*', (type: string | number) => inbox.push(String(type)));
+    await waitFor(() => (inbox.includes('WELCOME') ? true : undefined), 'WELCOME');
+    return { room, leaves, inbox, clock: FakeClockRoom.clocks.get(room.roomId)!, live: () => matchMaker.getLocalRoomById(room.roomId) as unknown as MatchRoom | undefined };
+  };
+  try {
+    // A lobby waiting on a friend who never comes.
+    const lobby = await open('Ana');
+    assert.equal(liveRoomCount(), 1);
+    lobby.clock.advance(LOBBY_TIMEOUT_MS - 1);
+    await sleep(50);
+    assert.ok(lobby.live(), 'still open a moment before 20 minutes');
+    assert.equal(lobby.leaves.length, 0);
+    lobby.clock.advance(1);
+    await waitFor(() => (lobby.live() === undefined ? true : undefined), 'lobby disposed at the timeout');
+    await waitFor(() => (lobby.leaves.length > 0 ? true : undefined), 'its player told the room is gone');
+    assert.equal(liveRoomCount(), 0, 'its slot is free');
+
+    // A match that started inside the 20 minutes runs on past them.
+    const match = await open('Ben');
+    match.clock.advance(LOBBY_TIMEOUT_MS - 60_000); // starts at 19 minutes
+    match.room.send('READY', { ready: true });
+    match.room.send('START', { fillWithBots: true });
+    await waitFor(() => (match.live()?.session.roomPhase === 'playing' ? true : undefined), 'match started');
+    match.clock.advance(2 * 60_000); // 21 minutes after creation (too soon for the match itself to have ended)
+    await sleep(50);
+    assert.ok(match.live(), 'a started match is never closed by the lobby timeout');
+    assert.equal(match.live()!.session.roomPhase, 'playing');
+    assert.equal(match.leaves.length, 0);
+    await match.room.leave().catch(() => undefined);
+  } finally {
+    await server.gracefullyShutdown(false).catch(() => undefined);
+  }
+});
+
+test('S37.5 the limiter map is bounded: expired addresses go first, then the least recently seen; the count itself is unchanged', () => {
+  assert.equal(MAX_TRACKED_ADDRESSES, 10_000);
+  let now = 0;
+  const l = new RoomCreationLimiter({ max: 2, windowMs: 1000, maxKeys: 3 }, () => now);
+  for (const k of ['a', 'b', 'c']) assert.equal(l.tryCreate(k), true);
+  assert.equal(l.size, 3);
+  assert.equal(l.tryCreate('a'), true, 'a is seen again — now the most recent');
+  assert.equal(l.tryCreate('d'), true);
+  assert.equal(l.size, 3, 'never past the cap');
+  // b was the least recently seen (a was touched after it), so b went; a and c are still counted.
+  assert.equal(l.tryCreate('a'), false, 'a kept its count: 2 of 2 used');
+  assert.equal(l.tryCreate('c'), true, 'c kept its count: 2 of 2 now');
+  assert.equal(l.tryCreate('c'), false);
+  assert.equal(l.tryCreate('b'), true, 'b was forgotten — it starts afresh (never refused because of the cap)');
+
+  // Expired addresses are dropped before any active one.
+  now = 5_000;
+  const m = new RoomCreationLimiter({ max: 1, windowMs: 1000, maxKeys: 3 }, () => now);
+  m.tryCreate('old1');
+  m.tryCreate('old2');
+  now = 5_900;
+  m.tryCreate('fresh');
+  now = 6_500; // old1 and old2 have left the window; fresh has not
+  m.tryCreate('new');
+  assert.equal(m.size, 2, 'both expired addresses dropped, not the stalest active one');
+  assert.equal(m.tryCreate('fresh'), false, 'fresh still counted');
+
+  // A flood of distinct addresses, all inside the window, at the real cap.
+  now = 0;
+  const big = new RoomCreationLimiter(undefined, () => now);
+  for (let i = 0; i < 50_000; i++) big.tryCreate(`2405:${(i >> 16).toString(16)}:${(i & 0xffff).toString(16)}:0::/64`);
+  assert.equal(big.size, MAX_TRACKED_ADDRESSES);
+  assert.equal(big.tryCreate('198.51.100.9'), true, 'a new address is still served');
 });

@@ -25,6 +25,19 @@ const realClock = new RealClock();
 export const MAX_MESSAGE_BYTES = 4 * 1024;
 export const MAX_HTTP_BODY_BYTES = 8 * 1024;
 export const ROOM_CREATION_LIMIT = { max: 30, windowMs: 10 * 60_000 } as const;
+/**
+ * S37 — at most this many rooms exist at once in this process (lobbies, matches, finished rooms in their grace,
+ * rematch rooms), whoever created them. Past it a create is refused with 503 and nothing is charged to the creator's
+ * per-address count. Sized for the hosting instance (0.1 CPU, 512 MB): CPU is the tighter ceiling. Applies in every
+ * mode — it bounds the process, not a client.
+ */
+export const MAX_ROOMS = 100;
+/**
+ * S37 — a room still in its lobby this long after it was created is closed (match-room.ts), whether or not anyone is
+ * in it: generous for someone waiting on a friend, and it bounds how many lobbies one address can hold open at once
+ * (ROOM_CREATION_LIMIT's 30 per 10 minutes → about 60). Its players get the client's "Back to main menu" (S34).
+ */
+export const LOBBY_TIMEOUT_MS = 20 * 60_000;
 
 /**
  * S37 — the client address the room-creation limit counts by. Colyseus's own `context.ip` takes X-Real-IP, then the
@@ -172,34 +185,67 @@ export class MissingIpHeaderWarner {
   }
 }
 
-/** A sliding-window counter per key (client IP — an IPv6 client's /64, see limiterKey). Pure apart from the injected clock (default: the real clock, clock.ts). */
+/**
+ * S37 — the most addresses the room-creation limiter tracks at once. Each entry is a key of at most 64 characters and
+ * at most ROOM_CREATION_LIMIT.max timestamps, so the whole map stays within a few MB however many addresses arrive.
+ */
+export const MAX_TRACKED_ADDRESSES = 10_000;
+
+/**
+ * A sliding-window counter per key (client IP — an IPv6 client's /64, see limiterKey). Pure apart from the injected
+ * clock (default: the real clock, clock.ts).
+ *
+ * S37 — hard-capped at `maxKeys` entries. Past it, the least recently seen addresses are dropped (the map is kept in
+ * last-seen order): first those at the front whose window has emptied, then, if still over, the stalest active one. Dropping
+ * an address only forgets its count — its next create starts afresh — so the cap can never refuse a player, and it
+ * gives nothing to someone able to present that many addresses (each of which already has its own allowance).
+ */
 export class RoomCreationLimiter {
   readonly #max: number;
   readonly #windowMs: number;
+  readonly #maxKeys: number;
   readonly #now: () => number;
+  /** Insertion order = last-seen order: every touch deletes and re-inserts its key, so the first key is the stalest. */
   readonly #byKey = new Map<string, number[]>();
 
-  constructor(limit: { readonly max: number; readonly windowMs: number } = ROOM_CREATION_LIMIT, now: () => number = () => realClock.now()) {
+  constructor(
+    limit: { readonly max: number; readonly windowMs: number; readonly maxKeys?: number } = ROOM_CREATION_LIMIT,
+    now: () => number = () => realClock.now(),
+  ) {
     this.#max = limit.max;
     this.#windowMs = limit.windowMs;
+    this.#maxKeys = limit.maxKeys ?? MAX_TRACKED_ADDRESSES;
     this.#now = now;
+  }
+
+  /** Addresses currently tracked (never more than the cap). */
+  get size(): number {
+    return this.#byKey.size;
   }
 
   /** Record one creation for `key` if it is under the limit; returns whether it was allowed. */
   tryCreate(key: string): boolean {
     const now = this.#now();
     const recent = (this.#byKey.get(key) ?? []).filter((t) => now - t < this.#windowMs);
-    if (recent.length >= this.#max) {
-      this.#byKey.set(key, recent);
-      return false;
-    }
-    recent.push(now);
+    const allowed = recent.length < this.#max;
+    if (allowed) recent.push(now);
+    this.#byKey.delete(key);
     this.#byKey.set(key, recent);
-    if (this.#byKey.size > 10_000) this.#prune(now); // bounded memory under a flood of addresses
-    return true;
+    if (this.#byKey.size > this.#maxKeys) this.#shrink(now);
+    return allowed;
   }
 
-  #prune(now: number): void {
-    for (const [k, times] of this.#byKey) if (times.every((t) => now - t >= this.#windowMs)) this.#byKey.delete(k);
+  /**
+   * Over the cap: drop from the front (least recently seen) — every address there whose window has emptied, and then,
+   * if still over, the stalest active ones. Constant work per create (each address is dropped at most once per time it
+   * was added), never a scan of the whole map: under a flood of new addresses that matters on a small CPU.
+   */
+  #shrink(now: number): void {
+    for (const [k, times] of this.#byKey) {
+      const expired = times.every((t) => now - t >= this.#windowMs);
+      if (!expired && this.#byKey.size <= this.#maxKeys) break;
+      this.#byKey.delete(k);
+    }
   }
 }
+
