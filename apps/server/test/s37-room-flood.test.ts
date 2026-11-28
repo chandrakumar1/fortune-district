@@ -7,7 +7,8 @@
  * 2. The limiter counts by an address no client can choose: TRUSTED_IP_HEADER when configured, else the rightmost
  *    X-Forwarded-For entry. X-Real-IP and the leftmost X-Forwarded-For entry are never read. DEBUG_CLIENT_IP logs the
  *    resolution per matchmaking request. The key is the IPv4 address, or an IPv6 address's /64 — one customer holds a
- *    whole /64 and can rotate through it without forging anything.
+ *    whole /64 and can rotate through it without forging anything. With TRUSTED_IP_HEADER set, a request without it
+ *    logs a warning, at most once a minute (it would otherwise silently share the "unknown" bucket).
  */
 import { mock, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +17,7 @@ import { matchMaker } from '@colyseus/core';
 
 import { readServerConfig } from '../src/config.ts';
 import type { ServerConfig } from '../src/config.ts';
-import { MAX_CLIENT_IP_LENGTH, RoomCreationLimiter, clientIpDebugLine, limiterKey, resolveClientIp } from '../src/limits.ts';
+import { MAX_CLIENT_IP_LENGTH, MISSING_IP_HEADER_WARN_INTERVAL_MS, MissingIpHeaderWarner, RoomCreationLimiter, clientIpDebugLine, limiterKey, resolveClientIp } from '../src/limits.ts';
 import { MATCHMAKE_REFUSAL, prepareRematch } from '../src/match-room.ts';
 import { boundPort, createMatchServer } from '../src/server.ts';
 
@@ -163,4 +164,52 @@ test('S37.2 server: rotating IPv6 addresses inside one /64 share one bucket; a d
   } finally {
     await server.gracefullyShutdown(false).catch(() => undefined);
   }
+});
+
+test('S37.2 MissingIpHeaderWarner: the first missing header warns at once, then at most once a minute, with a count', () => {
+  assert.equal(MISSING_IP_HEADER_WARN_INTERVAL_MS, 60_000);
+  let now = 0;
+  const w = new MissingIpHeaderWarner(MISSING_IP_HEADER_WARN_INTERVAL_MS, () => now);
+  const first = w.missing('cf-connecting-ip');
+  assert.match(first!, /^\[client-ip\] WARNING: TRUSTED_IP_HEADER is "cf-connecting-ip" but a matchmaking request arrived without it/);
+  assert.doesNotMatch(first!, /more such/, 'nothing suppressed yet');
+  now = 10_000;
+  assert.equal(w.missing('cf-connecting-ip'), null);
+  now = 59_999;
+  assert.equal(w.missing('cf-connecting-ip'), null, 'still inside the minute');
+  now = 60_000;
+  assert.match(w.missing('cf-connecting-ip')!, /\(2 more such requests since the last warning\.\)$/);
+  now = 60_001;
+  assert.equal(w.missing('cf-connecting-ip'), null);
+  now = 125_000;
+  assert.match(w.missing('cf-connecting-ip')!, /\(1 more such request since the last warning\.\)$/);
+});
+
+test('S37.2 server: TRUSTED_IP_HEADER set but missing from requests → one warning, not one per request; none when present or unset', async (t) => {
+  const warn = mock.method(console, 'warn', () => undefined);
+  t.after(() => warn.mock.restore());
+  const warnings = () => warn.mock.calls.map((c) => String(c.arguments[0])).filter((l) => l.startsWith('[client-ip] WARNING'));
+  const run = async (config: ServerConfig, send: Record<string, string>, n: number) => {
+    const server = createMatchServer({ gracefullyShutdown: false, config, roomLimiter: new RoomCreationLimiter({ max: 100, windowMs: 60_000 }) });
+    await server.listen(0);
+    const base = `http://127.0.0.1:${boundPort(server)!}`;
+    try {
+      for (let i = 0; i < n; i++) {
+        const res = await fetch(`${base}/matchmake/create/match`, { method: 'POST', headers: { origin: OK_ORIGIN, 'content-type': 'application/json', ...send }, body: '{}' });
+        await res.text();
+      }
+    } finally {
+      await server.gracefullyShutdown(false).catch(() => undefined);
+    }
+  };
+  const trusted: ServerConfig = { ...PRODUCTION, trustedIpHeader: 'cf-connecting-ip' };
+  await run(trusted, { 'cf-connecting-ip': '203.0.113.5' }, 3);
+  assert.equal(warnings().length, 0, 'header present: no warning');
+  await run(PRODUCTION, { 'x-forwarded-for': '198.51.100.9' }, 3);
+  await run(PRODUCTION, {}, 3);
+  assert.equal(warnings().length, 0, 'TRUSTED_IP_HEADER unset: no warning, even with no address');
+  await run(trusted, { 'x-forwarded-for': '198.51.100.9', 'cf-connecting-ip': ' ' }, 5);
+  assert.equal(warnings().length, 1, 'five requests without a usable value → one warning');
+  assert.match(warnings()[0]!, /"cf-connecting-ip"/);
+  assert.doesNotMatch(warnings()[0]!, /198\.51\.100\.9/, 'the warning carries no address');
 });

@@ -134,6 +134,44 @@ export function clientIpDebugLine(headers: HeaderSource, resolved: { readonly ip
   return `[client-ip] resolved=${JSON.stringify(resolved.ip)} source=${resolved.source} ${names.map(show).join(' ')}`;
 }
 
+/** S37: at most one missing-trusted-header warning per this interval. */
+export const MISSING_IP_HEADER_WARN_INTERVAL_MS = 60_000;
+
+/**
+ * S37 — with TRUSTED_IP_HEADER set, a matchmaking request without a usable value in that header has no address and is
+ * counted under the shared "unknown" key: every such client shares one room-creation limit. That must show in the log
+ * before it shows as players refused. The first such request warns at once; later ones within the interval are only
+ * counted and reported with the next warning. The warning names the header and a count — never an address.
+ */
+export class MissingIpHeaderWarner {
+  readonly #intervalMs: number;
+  readonly #now: () => number;
+  #lastWarnedAt: number | null = null;
+  #suppressed = 0;
+
+  constructor(intervalMs: number = MISSING_IP_HEADER_WARN_INTERVAL_MS, now: () => number = () => realClock.now()) {
+    this.#intervalMs = intervalMs;
+    this.#now = now;
+  }
+
+  /** Record one request missing `header`; returns the warning to log, or null while still inside the interval. */
+  missing(header: string): string | null {
+    const now = this.#now();
+    if (this.#lastWarnedAt !== null && now - this.#lastWarnedAt < this.#intervalMs) {
+      this.#suppressed++;
+      return null;
+    }
+    const more = this.#suppressed;
+    this.#lastWarnedAt = now;
+    this.#suppressed = 0;
+    return (
+      `[client-ip] WARNING: TRUSTED_IP_HEADER is "${header}" but a matchmaking request arrived without it — counted under the shared ` +
+      `"unknown" key, so every such client shares one room-creation limit. Check the proxy sends this header.` +
+      (more > 0 ? ` (${more} more such request${more === 1 ? '' : 's'} since the last warning.)` : '')
+    );
+  }
+}
+
 /** A sliding-window counter per key (client IP — an IPv6 client's /64, see limiterKey). Pure apart from the injected clock (default: the real clock, clock.ts). */
 export class RoomCreationLimiter {
   readonly #max: number;

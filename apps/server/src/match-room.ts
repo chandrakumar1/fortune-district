@@ -22,7 +22,7 @@ import type { RematchPlan } from './match-session.ts';
 import { newRematchCredential } from './session.ts';
 import { isOriginAllowed, readServerConfig } from './config.ts';
 import type { ServerConfig } from './config.ts';
-import { RoomCreationLimiter, clientIpDebugLine, resolveClientIp } from './limits.ts';
+import { MissingIpHeaderWarner, RoomCreationLimiter, clientIpDebugLine, resolveClientIp } from './limits.ts';
 import { MatchMetrics } from './metrics.ts';
 
 /**
@@ -33,9 +33,12 @@ let roomConfig: ServerConfig | null = null;
 let roomLimiter = new RoomCreationLimiter();
 /** S32: the playtest counters (metrics.ts) — anonymous counts and durations, in memory. */
 let roomMetrics = new MatchMetrics();
+/** S37: the throttled "TRUSTED_IP_HEADER missing" warning (limits.ts); fresh for each configured server. */
+let missingIpHeaderWarner = new MissingIpHeaderWarner();
 export function configureRooms(opts: { readonly config: ServerConfig; readonly limiter: RoomCreationLimiter; readonly metrics?: MatchMetrics }): void {
   roomConfig = opts.config;
   roomLimiter = opts.limiter;
+  missingIpHeaderWarner = new MissingIpHeaderWarner();
   if (opts.metrics) roomMetrics = opts.metrics;
 }
 const activeConfig = (): ServerConfig => (roomConfig ??= readServerConfig({ PORT: '0' }));
@@ -197,6 +200,10 @@ export class MatchRoom extends Room {
     // S37: never Colyseus's context.ip (X-Real-IP / leftmost X-Forwarded-For — both client-chosen); see limits.ts.
     const resolved = resolveClientIp(context.headers, config.trustedIpHeader);
     if (config.debugClientIp) console.info(clientIpDebugLine(context.headers, resolved, config.trustedIpHeader));
+    if (config.trustedIpHeader && resolved.ip === null) {
+      const warning = missingIpHeaderWarner.missing(config.trustedIpHeader); // S37: at most once a minute
+      if (warning !== null) console.warn(warning);
+    }
     if (typeof options === 'object' && options !== null) (options as Record<string, unknown>)[CREATOR_ADDRESS] = resolved.ip ?? 'unknown';
     return true;
   }
