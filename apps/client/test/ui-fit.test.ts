@@ -90,12 +90,12 @@ test('S15 networks: each "2 of 3" row names the missing district and its holder,
 test('S15 develop: the list takes the space left, scrolls inside itself, and a "N more" cue says how many rows are below (and scrolls to them)', () => {
   const dl = fn('DevelopList');
   assert.match(dl, /setHiddenBelow\(/);
-  assert.match(dl, /onScroll=\{measure\}/);
-  assert.match(dl, /new ResizeObserver\(measure\)/);
+  assert.match(dl, /onScroll=\{onScroll\}/);
+  assert.match(dl, /new ResizeObserver\(fit\)/, 'S35: re-fitted (row size, then the cue) whenever the list\'s space changes');
   assert.match(dl, /\{hiddenBelow > 0 && \(\s*<button type="button" className="develop-more"/);
   assert.match(dl, /▾ \{hiddenBelow\} more/);
   assert.match(rules('.action-panel .develop-section'), /flex:\s*0 1 auto;/, 'shrinks to the space left');
-  assert.match(rules('.action-panel .develop-section'), /padding-bottom:\s*22px;/, 'the cue has its own strip — it never covers a row');
+  assert.match(rules('.action-panel .develop-section.has-more'), /padding-bottom:\s*22px;/, 'the cue has its own strip — it never covers a row (S35: reserved only while the list overflows)');
   assert.match(rules('.action-panel .develop-section.is-long'), /min-height:\s*128px;/, 'a long list always shows at least two rows');
   assert.match(rules('.action-panel .develop-list'), /overflow-y|min-height:\s*0/);
   assert.match(rules('.action-panel .develop-reason'), /position:\s*absolute;/, 'the disabled reason overlays — no height change');

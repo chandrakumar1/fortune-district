@@ -147,6 +147,8 @@ export interface BoardOwnershipEntry {
   /** ownsFullNetwork for `owner`, real — computed the same way as OwnedProperty.completedNetwork, just for whichever player actually owns this tile. */
   readonly completedNetwork: boolean;
   readonly pledged: boolean;
+  /** S35: ₡ spent developing this district that still stands (`GameState.developmentSpend`, public) — part of its net-worth value. */
+  readonly developmentSpend: Credits;
 }
 
 /** The real, authoritative rescue sequence the payer is currently facing (`Phase.kind === 'obligation'`) — see docs/GAME_DESIGN_V0.2.md §25.6. The UI never auto-selects a resolution: `SessionDisplay.legalCommandList` already carries the exact, strictly-ordered set of legal LIQUIDATE_DEVELOPMENT/PLEDGE_DISTRICT/DRAW_EMERGENCY_CREDIT commands for this phase — this view only supplies the contextual numbers (who owes what, to whom, for landing where). */
@@ -467,7 +469,7 @@ export function deriveSessionDisplay(snapshot: SessionSnapshot): SessionDisplay 
       if (tile.kind !== 'district') continue;
       const owner = state.ownership[tile.index];
       if (owner === undefined) continue;
-      ownershipEntries.push([tile.index, { owner, developmentLevel: state.development[tile.index] ?? 0, completedNetwork: ownsFullNetwork(state, owner, tile.network), pledged: state.pledged[tile.index] ?? false }]);
+      ownershipEntries.push([tile.index, { owner, developmentLevel: state.development[tile.index] ?? 0, completedNetwork: ownsFullNetwork(state, owner, tile.network), pledged: state.pledged[tile.index] ?? false, developmentSpend: state.developmentSpend[tile.index] ?? 0 }]);
     }
     boardOwnership = Object.fromEntries(ownershipEntries);
     playerPositions = Object.fromEntries(state.players.map((p) => [p.id, p.position]));

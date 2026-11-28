@@ -8,8 +8,8 @@
  * and `pledged` — all public — so the minimal state built below is exact for it.
  */
 
-import { NETWORK_IDS, districtsOf, ownsFullNetwork, validateTradeOffer } from '../engine.ts';
-import type { Board, GameState, NetworkId, PlayerId, TileIndex } from '../engine.ts';
+import { NETWORK_IDS, districtsOf, ownsFullNetwork, pledgeValueFor, validateTradeOffer } from '../engine.ts';
+import type { Board, Credits, GameState, NetworkId, PlayerId, TileIndex } from '../engine.ts';
 import type { BoardOwnershipEntry } from './sessionDisplay.ts';
 
 export type OwnershipMap = Readonly<Record<TileIndex, BoardOwnershipEntry>>;
@@ -25,13 +25,50 @@ export interface DistrictFacts {
   readonly tier: 'entry' | 'growth' | 'premium';
   readonly owner: PlayerId | null;
   readonly pledged: boolean;
+  /** S35: ₡ spent developing it that still stands. */
+  readonly developmentSpend: Credits;
+  /**
+   * S35: what the district is worth to its owner's net worth — exactly the engine's own count in `netWorthFor`
+   * (engine-v2 wealth.ts): its price (half, by `pledgeValueFor`, while pledged) plus the development spend. This is
+   * what a player gives up in a trade, and what a trade card shows; `price` alone understates a developed district.
+   */
+  readonly value: Credits;
+}
+
+/** S35: one district's share of its owner's net worth, counted the way the engine's `netWorthFor` counts it. */
+export function districtValue(price: Credits, pledged: boolean, developmentSpend: Credits): Credits {
+  return (pledged ? pledgeValueFor(price) : price) + developmentSpend;
+}
+
+/**
+ * S35: how a card's "worth ₡X" is made up, in words (the card's hover text) — so a value that differs from the list
+ * price on the board says why.
+ */
+export function valueBreakdown(facts: Pick<DistrictFacts, 'price' | 'pledged' | 'developmentSpend' | 'value'>, symbol: string): string {
+  const c = (n: Credits): string => `${symbol}${n.toLocaleString('en-US')}`;
+  const base = facts.pledged ? `half its ${c(facts.price)} list price (pledged)` : `list price ${c(facts.price)}`;
+  if (!facts.pledged && facts.developmentSpend === 0) return `Worth ${c(facts.value)}: its list price`;
+  return `Worth ${c(facts.value)}: ${base}${facts.developmentSpend > 0 ? ` + ${c(facts.developmentSpend)} spent developing` : ''}`;
 }
 
 export function districtFacts(board: Board | null, ownership: OwnershipMap | null, tileIndex: TileIndex): DistrictFacts | null {
   const tile = board?.[tileIndex];
   if (!tile || tile.kind !== 'district') return null;
   const entry = ownership?.[tileIndex];
-  return { tileIndex, name: tile.name, network: tile.network, level: entry?.developmentLevel ?? 0, price: tile.price, tier: tile.tier, owner: entry?.owner ?? null, pledged: entry?.pledged ?? false };
+  const pledged = entry?.pledged ?? false;
+  const developmentSpend = entry?.developmentSpend ?? 0;
+  return {
+    tileIndex,
+    name: tile.name,
+    network: tile.network,
+    level: entry?.developmentLevel ?? 0,
+    price: tile.price,
+    tier: tile.tier,
+    owner: entry?.owner ?? null,
+    pledged,
+    developmentSpend,
+    value: districtValue(tile.price, pledged, developmentSpend),
+  };
 }
 
 /** A network the viewer owns exactly two of — the one missing district, and who holds it (null = unowned). */

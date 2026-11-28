@@ -107,7 +107,8 @@ const developList = app.slice(app.indexOf('function DevelopList('), app.indexOf(
 test('S12 panel: developments are never bare buttons — the generic action list skips them; DevelopList renders the named rows', () => {
   assert.match(app, /descriptors\.filter\(\(d\) => d\.command\.type !== 'DEVELOP_DISTRICT'\)\.map\(/);
   assert.match(app, /\{!landingPending && developOptions\.length > 0 && \(\s*<DevelopList /, 'held while the pawn is still moving (S10)');
-  for (const part of ['{o.name}', '{o.network} · L{o.level} → L{o.nextLevel}', '{o.currentIncome.toLocaleString', '{o.incomeAfter.toLocaleString', '{o.cost.toLocaleString(']) {
+  // S35: the level change moved up beside the name (so the income line is never clipped); the network keeps line two.
+  for (const part of ['{o.name}', '<span className="develop-network">{o.network}</span>', 'L{o.level} → L{o.nextLevel}', '{o.currentIncome.toLocaleString', '{o.incomeAfter.toLocaleString', '{o.cost.toLocaleString(']) {
     assert.ok(developList.includes(part), `each row shows ${part}`);
   }
   assert.match(developList, /aria-label=\{`Develop \$\{o\.name\} for /, 'the button names its district for assistive tech too');

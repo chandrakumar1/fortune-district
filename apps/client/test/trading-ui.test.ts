@@ -137,14 +137,14 @@ test('S13c lockout: MATCH_ENDED voids an outstanding offer', () => {
 
 const [living0, living1, living2] = districtsOf('Living');
 const [transit0] = districtsOf('Transit');
-const own = (owner: PlayerId, level = 0, pledged = false): BoardOwnershipEntry => ({ owner, developmentLevel: level, completedNetwork: false, pledged });
+const own = (owner: PlayerId, level = 0, pledged = false, developmentSpend = 0): BoardOwnershipEntry => ({ owner, developmentLevel: level, completedNetwork: false, pledged, developmentSpend });
 const board = createInitialState({ matchId: 'm', seed: 1, players: [{ id: 'p1', displayName: 'A' }, { id: 'p2', displayName: 'B' }] }).board;
 
 test('S13c insight: district facts — name, network, level, price, owner', () => {
   const f = districtFacts(board, { [living0!]: own('p2', 2) }, living0!)!;
   const tile = board[living0!]!;
   assert.ok(tile.kind === 'district');
-  assert.deepEqual(f, { tileIndex: living0, name: tile.name, network: 'Living', level: 2, price: tile.price, tier: tile.tier, owner: 'p2', pledged: false }); // S26: + tier
+  assert.deepEqual(f, { tileIndex: living0, name: tile.name, network: 'Living', level: 2, price: tile.price, tier: tile.tier, owner: 'p2', pledged: false, developmentSpend: 0, value: tile.price }); // S26: + tier; S35: + spend, value
   assert.equal(districtFacts(board, {}, 0), null, 'a special tile is not a district');
 });
 
@@ -249,11 +249,12 @@ test('S13c wiring: every side shows its district facts AND its cash; offers show
   const side = fn('TradeSideView');
   assert.match(side, /\{facts && <TradeDistrict facts=\{facts\} \/>\}/);
   assert.match(side, /\{side\.cash > 0 && \(/, 'cash is shown whether or not a district is on the same side');
-  // S26: a district card — name, network, tier, development level and price.
+  // S26: a district card — name, network, development level and value. (S35: the tier word is gone — it crowded the price off the line.)
   const card = fn('TradeDistrict');
   assert.match(card, /\{facts\.name\}/);
   assert.match(card, /\{categoryGlyph\(facts\.network\)\} \{facts\.network\}/);
-  assert.match(card, /\{TIER_LABEL\[facts\.tier\]\} · L\{facts\.level\} · \{CURRENCY_SYMBOL\}\s*\{facts\.price\}/);
+  // S35: the value shown is the district's net-worth value (price + development spend; half price while pledged), labelled "worth".
+  assert.match(card, /<span className="trade-district-level">L\{facts\.level\}<\/span> ·\{' '\}\s*<span className="trade-district-price">\s*<span className="trade-district-worth">worth<\/span> \{CURRENCY_SYMBOL\}\s*\{facts\.value\.toLocaleString\('en-US'\)\}/);
   const offerCard = fn('IncomingOfferCard');
   assert.match(offerCard, /<CompletionTags forYou=\{completions\.forCounterparty\} forThem=\{completions\.forProposer\}/);
   assert.match(offerCard, /expiryText\(proposerName, false, display\.activePlayer === offer\.proposer, offer\.survivedProposerTurnEnd === true\)/);

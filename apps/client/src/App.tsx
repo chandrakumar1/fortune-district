@@ -30,7 +30,7 @@ import type { AuctionStanding } from './adapters/auctionStatus.ts';
 import { REVEAL_STEP_MS, moneyMoveText, paymentSplitText, revealedCount } from './adapters/moments.ts';
 import { pulseFactorText, pulseSummary } from './adapters/cityPulse.ts';
 import type { PulseRole } from './adapters/cityPulse.ts';
-import { districtFacts, expiryText, networksCompletedFor, networksOneAway, proposalBlocker, proposalProblem, proposeAvailability, proposeControls, tradeCompletions } from './adapters/tradeInsight.ts';
+import { districtFacts, expiryText, networksCompletedFor, networksOneAway, proposalBlocker, proposalProblem, proposeAvailability, proposeControls, tradeCompletions, valueBreakdown } from './adapters/tradeInsight.ts';
 import type { DistrictFacts, TradeSide } from './adapters/tradeInsight.ts';
 
 /**
@@ -1416,12 +1416,15 @@ const TileFocusContext = createContext<{ readonly hover: (tileIndex: number | nu
  * would refuse.
  */
 
-const TIER_LABEL: Readonly<Record<DistrictFacts['tier'], string>> = { entry: 'Entry', growth: 'Growth', premium: 'Premium' };
-
 /**
  * S26: one district as a CARD — the same card everywhere a trade shows a district (choosing it in the form, reading
- * it in an offer): name, network, tier, development level and price. A pressable button while choosing; `hint`
- * names what taking or giving it would complete (S13c).
+ * it in an offer): name, network, development level and price. A pressable button while choosing; `hint` names what
+ * taking or giving it would complete (S13c). S35: nothing on it is ever cut — every line wraps instead of ending in an
+ * ellipsis, the level and the value are each kept whole, and the tier word (Entry/Growth/Premium) is gone: it was what
+ * crowded the price off the line. The value is the district's NET-WORTH value (price + development spend, half price
+ * while pledged — the engine's own count), labelled "worth" so it is never mistaken for the list price shown on the
+ * board; hovering it gives the breakdown. That is what a player actually gives up — a developed district is worth
+ * more than its list price (the S14c bot exploit turned on exactly that).
  */
 function TradeDistrict({ facts, selected = false, onSelect, hint = null }: { readonly facts: DistrictFacts; readonly selected?: boolean; readonly onSelect?: () => void; readonly hint?: { readonly text: string; readonly yours: boolean } | null }) {
   const style = { ['--category-color' as string]: categoryColorVar(facts.network) };
@@ -1431,9 +1434,12 @@ function TradeDistrict({ facts, selected = false, onSelect, hint = null }: { rea
       <span className="trade-district-meta">
         {categoryGlyph(facts.network)} {facts.network}
       </span>
-      <span className="trade-district-meta">
-        {TIER_LABEL[facts.tier]} · L{facts.level} · {CURRENCY_SYMBOL}
-        {facts.price}
+      <span className="trade-district-meta trade-district-value" title={valueBreakdown(facts, CURRENCY_SYMBOL)}>
+        <span className="trade-district-level">L{facts.level}</span> ·{' '}
+        <span className="trade-district-price">
+          <span className="trade-district-worth">worth</span> {CURRENCY_SYMBOL}
+          {facts.value.toLocaleString('en-US')}
+        </span>
       </span>
       {hint && <span className={`trade-district-hint${hint.yours ? ' is-yours' : ' is-theirs'}`}>{hint.text}</span>}
     </>
@@ -2534,28 +2540,61 @@ function DevelopList({
   useEffect(() => () => onHover(null), [onHover]);
 
   const cash = display.cash ?? 0;
-  // S15: the list takes the panel's remaining height and scrolls inside itself; a "N more" cue says how many rows
-  // are below its visible edge (and scrolls to them), so a row is never silently out of sight.
+  // S15: the list takes the panel's remaining height. S35: every row shows without interaction — when the rows do not
+  // all fit at their normal size, they are drawn compact (smaller type and padding, nothing left out). Only if even
+  // compact rows cannot fit does the list scroll inside itself, and then a "N more" cue (in its own strip, reserved
+  // only while the list overflows) says how many rows are below and scrolls to them — a row is never silently hidden.
+  const sectionRef = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const [density, setDensity] = useState<'normal' | 'compact' | 'dense'>('normal');
+  const [overflowing, setOverflowing] = useState(false);
   const [hiddenBelow, setHiddenBelow] = useState(0);
-  const measure = (): void => {
-    const list = listRef.current;
-    if (!list) return;
+  const countBelow = (list: HTMLElement): number => {
     const bottom = list.scrollTop + list.clientHeight + 2;
-    setHiddenBelow([...list.children].filter((row) => (row as HTMLElement).offsetTop + (row as HTMLElement).offsetHeight / 2 > bottom).length);
+    return [...list.children].filter((row) => (row as HTMLElement).offsetTop + (row as HTMLElement).offsetHeight / 2 > bottom).length;
   };
-  useLayoutEffect(measure, [options]);
+  const overflows = (list: HTMLElement): boolean => list.scrollHeight > list.clientHeight + 1;
+  /**
+   * Pick the largest row size at which every row fits: normal (two lines), compact (two lines, smaller), dense (one
+   * line each). Classes are tried on the DOM first (a synchronous layout read), then committed through state, so
+   * React's className always ends up matching.
+   */
+  const fit = (): void => {
+    const section = sectionRef.current;
+    const list = listRef.current;
+    if (!section || !list) return;
+    section.classList.remove('is-compact', 'is-dense', 'has-more');
+    let nowDensity: 'normal' | 'compact' | 'dense' = 'normal';
+    if (overflows(list)) {
+      section.classList.add('is-compact');
+      nowDensity = 'compact';
+    }
+    if (overflows(list)) {
+      section.classList.add('is-dense');
+      nowDensity = 'dense';
+    }
+    const nowOverflowing = overflows(list);
+    if (nowOverflowing) section.classList.add('has-more');
+    setDensity(nowDensity);
+    setOverflowing(nowOverflowing);
+    setHiddenBelow(nowOverflowing ? countBelow(list) : 0);
+  };
+  const onScroll = (): void => {
+    const list = listRef.current;
+    if (list) setHiddenBelow(overflows(list) ? countBelow(list) : 0);
+  };
+  useLayoutEffect(fit, [options]);
   useEffect(() => {
     const list = listRef.current;
     if (!list || typeof ResizeObserver === 'undefined') return undefined;
-    const ro = new ResizeObserver(measure);
+    const ro = new ResizeObserver(fit);
     ro.observe(list);
     return () => ro.disconnect();
   }, []);
   return (
-    <section className={`develop-section${options.length > 1 ? ' is-long' : ''}`} aria-label="Develop a district">
+    <section ref={sectionRef} className={`develop-section${options.length > 1 ? ' is-long' : ''}${density !== 'normal' ? ' is-compact' : ''}${density === 'dense' ? ' is-dense' : ''}${overflowing ? ' has-more' : ''}`} aria-label="Develop a district">
       <p className="panel-label">Develop</p>
-      <div className="develop-list" ref={listRef} onScroll={measure}>
+      <div className="develop-list" ref={listRef} onScroll={onScroll}>
         {options.map((o) => {
           const disabledReason = o.command ? null : cash < o.cost ? `Need ${CURRENCY_SYMBOL}${o.cost}, you have ${CURRENCY_SYMBOL}${cash}` : 'Not available right now';
           return (
@@ -2572,6 +2611,9 @@ function DevelopList({
             >
               <div className="develop-row-head">
                 <span className="develop-name">{o.name}</span>
+                <span className="develop-level">
+                  L{o.level} → L{o.nextLevel}
+                </span>
                 <button
                   type="button"
                   className="develop-cost"
@@ -2585,10 +2627,10 @@ function DevelopList({
               </div>
               <div className="develop-row-foot">
                 <span className="develop-meta">
-                  {categoryGlyph(o.network)} {o.network} · L{o.level} → L{o.nextLevel}
+                  <span aria-hidden="true">{categoryGlyph(o.network)}</span> <span className="develop-network">{o.network}</span>
                 </span>
                 <span className="develop-income">
-                  Income {CURRENCY_SYMBOL}
+                  <span className="develop-income-label">Income</span> {CURRENCY_SYMBOL}
                   {o.currentIncome.toLocaleString('en-US')} → {CURRENCY_SYMBOL}
                   {o.incomeAfter.toLocaleString('en-US')}
                 </span>
