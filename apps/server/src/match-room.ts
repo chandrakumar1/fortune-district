@@ -22,7 +22,7 @@ import type { RematchPlan } from './match-session.ts';
 import { newRematchCredential } from './session.ts';
 import { isOriginAllowed, readServerConfig } from './config.ts';
 import type { ServerConfig } from './config.ts';
-import { RoomCreationLimiter } from './limits.ts';
+import { RoomCreationLimiter, clientIpDebugLine, resolveClientIp } from './limits.ts';
 import { MatchMetrics } from './metrics.ts';
 
 /**
@@ -143,6 +143,11 @@ export const JOIN_ERROR = {
  * refusals at the WebSocket join, which travel as the join error's code instead).
  */
 export const MATCHMAKE_REFUSAL = {
+  /**
+   * S37: production — a create whose options were not an object (so onAuth could not stamp the creator's address and
+   * the room-creation limit could not count it), unless it is a server-made rematch room carrying a valid rematchKey.
+   */
+  MALFORMED: 400,
   /** The request's Origin is not in the server's allowlist (config.ts). */
   ORIGIN_REFUSED: 403,
   /** This address has created too many rooms recently (limits.ts ROOM_CREATION_LIMIT). */
@@ -187,19 +192,31 @@ export class MatchRoom extends Room {
    * pass here and are never counted.
    */
   static override async onAuth(_token: string, options: unknown, context: AuthContext): Promise<boolean> {
-    if (!isOriginAllowed(context.headers.get('origin'), activeConfig())) throw new ServerError(MATCHMAKE_REFUSAL.ORIGIN_REFUSED, 'Origin not allowed.');
-    if (typeof options === 'object' && options !== null) (options as Record<string, unknown>)[CREATOR_ADDRESS] = context.ip ?? 'unknown';
+    const config = activeConfig();
+    if (!isOriginAllowed(context.headers.get('origin'), config)) throw new ServerError(MATCHMAKE_REFUSAL.ORIGIN_REFUSED, 'Origin not allowed.');
+    // S37: never Colyseus's context.ip (X-Real-IP / leftmost X-Forwarded-For — both client-chosen); see limits.ts.
+    const resolved = resolveClientIp(context.headers, config.trustedIpHeader);
+    if (config.debugClientIp) console.info(clientIpDebugLine(context.headers, resolved, config.trustedIpHeader));
+    if (typeof options === 'object' && options !== null) (options as Record<string, unknown>)[CREATOR_ADDRESS] = resolved.ip ?? 'unknown';
     return true;
   }
 
   override onCreate(options: MatchRoomOptions = {}): void {
     // S31: cap rooms created per client address (production only; a server-made rematch room carries no address).
+    // (Read before the pending-rematch lookup below, which consumes the key.)
     const creator = (options as Record<string, unknown>)[CREATOR_ADDRESS];
-    if (activeConfig().production && typeof creator === 'string' && !roomLimiter.tryCreate(creator)) {
-      throw new ServerError(MATCHMAKE_REFUSAL.ROOM_LIMIT, 'Too many new rooms from your network — try again in a few minutes.');
-    }
-    // S32: counted once the room is allowed to exist. (Read from the options before the pending-rematch lookup below.)
     const createdForRematch = typeof options.rematchKey === 'string' && pendingRematches.has(options.rematchKey);
+    if (activeConfig().production) {
+      // S37: Colyseus hands onCreate a merged copy (always an object), so a client create whose options were not an
+      // object shows here only as a missing address — onAuth stamps every object. Only a server-made rematch room
+      // (valid rematchKey) may have none; anything else would escape the per-address count, so it is refused.
+      if (typeof creator !== 'string') {
+        if (!createdForRematch) throw new ServerError(MATCHMAKE_REFUSAL.MALFORMED, 'Malformed request.');
+      } else if (!roomLimiter.tryCreate(creator)) {
+        throw new ServerError(MATCHMAKE_REFUSAL.ROOM_LIMIT, 'Too many new rooms from your network — try again in a few minutes.');
+      }
+    }
+    // S32: counted once the room is allowed to exist.
     roomMetrics.roomCreated(createdForRematch ? 'rematch' : typeof creator === 'string' ? 'player' : 'other');
     this.maxClients = 4;
     this.autoDispose = true;

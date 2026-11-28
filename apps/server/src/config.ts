@@ -10,6 +10,12 @@
  *   METRICS_TOKEN    optional, S32: the bearer token for GET /internal/metrics (at least 24 characters). Unset → the
  *                    endpoint does not exist (404).
  *
+ *   TRUSTED_IP_HEADER  optional, S37: the exact request header the deployment's own proxy sets to the client address
+ *                    (e.g. cf-connecting-ip). Unset → the rightmost X-Forwarded-For entry. X-Real-IP is refused: it is
+ *                    never trusted. See limits.ts resolveClientIp.
+ *   DEBUG_CLIENT_IP  optional, S37: "1" or "true" logs, for every matchmaking request, the resolved client address and
+ *                    the forwarding headers — to verify the proxy chain on a deployed service. Leave off otherwise.
+ *
  * Development (NODE_ENV not 'production'): any http(s)://localhost / 127.0.0.1 / [::1] origin on any port is allowed,
  * plus anything in ALLOWED_ORIGINS, plus requests with no Origin header at all (node tests, curl). Production: only
  * the listed origins; a request with no Origin is refused (every browser sends one).
@@ -22,7 +28,13 @@ export interface ServerConfig {
   readonly allowedOrigins: readonly string[];
   /** S32: the metrics endpoint's bearer token; absent → no metrics endpoint. */
   readonly metricsToken?: string;
+  /** S37: the header the limiter takes the client address from (lower-case); absent → rightmost X-Forwarded-For. */
+  readonly trustedIpHeader?: string;
+  /** S37: log each matchmaking request's resolved client address and forwarding headers. */
+  readonly debugClientIp?: true;
 }
+
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/;
 
 export const MIN_METRICS_TOKEN_LENGTH = 24;
 
@@ -56,7 +68,19 @@ export function readServerConfig(env: Readonly<Record<string, string | undefined
   if (production && allowedOrigins.length === 0) throw new Error('ALLOWED_ORIGINS is required in production (comma-separated https origins of the client).');
   const metricsToken = env['METRICS_TOKEN']?.trim() ?? '';
   if (metricsToken !== '' && metricsToken.length < MIN_METRICS_TOKEN_LENGTH) throw new Error(`METRICS_TOKEN must be at least ${MIN_METRICS_TOKEN_LENGTH} characters (use a long random string).`);
-  return { port, production, allowedOrigins, ...(metricsToken !== '' ? { metricsToken } : {}) };
+  const trustedIpHeader = env['TRUSTED_IP_HEADER']?.trim().toLowerCase() ?? '';
+  if (trustedIpHeader !== '' && !HEADER_NAME.test(trustedIpHeader)) throw new Error(`TRUSTED_IP_HEADER: "${trustedIpHeader}" is not a header name.`);
+  if (trustedIpHeader === 'x-real-ip') throw new Error('TRUSTED_IP_HEADER: X-Real-IP is never trusted — a client can send it. Name the header your proxy sets.');
+  const debug = (env['DEBUG_CLIENT_IP'] ?? '').trim().toLowerCase();
+  const debugClientIp = debug === '1' || debug === 'true';
+  return {
+    port,
+    production,
+    allowedOrigins,
+    ...(metricsToken !== '' ? { metricsToken } : {}),
+    ...(trustedIpHeader !== '' ? { trustedIpHeader } : {}),
+    ...(debugClientIp ? { debugClientIp: true as const } : {}),
+  };
 }
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);

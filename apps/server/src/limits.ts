@@ -26,7 +26,115 @@ export const MAX_MESSAGE_BYTES = 4 * 1024;
 export const MAX_HTTP_BODY_BYTES = 8 * 1024;
 export const ROOM_CREATION_LIMIT = { max: 30, windowMs: 10 * 60_000 } as const;
 
-/** A sliding-window counter per key (client IP). Pure apart from the injected clock (default: the real clock, clock.ts). */
+/**
+ * S37 — the client address the room-creation limit counts by. Colyseus's own `context.ip` takes X-Real-IP, then the
+ * LEFTMOST X-Forwarded-For entry — both whatever the client chose to send — so it is never used. Instead:
+ *
+ * - TRUSTED_IP_HEADER set (config.ts): that exact header, which the deployment's own proxy sets. If it carries a list,
+ *   its rightmost entry (the one that proxy added). If it is missing, no address (→ the shared "unknown" key).
+ * - Otherwise: the RIGHTMOST X-Forwarded-For entry — the hop added by the proxy directly in front of the server. Every
+ *   entry left of it can be forged.
+ *
+ * X-Real-IP is never read. Behind more than one proxy (Render behind Cloudflare) the rightmost entry may be a proxy's
+ * address rather than the player's — that must be checked on the deployed service (DEBUG_CLIENT_IP) and
+ * TRUSTED_IP_HEADER set to match.
+ */
+export interface HeaderSource {
+  get(name: string): string | null;
+}
+export type ClientIpSource = 'trusted-header' | 'x-forwarded-for-rightmost' | 'none';
+/** Longest address kept as a limiter key (an IPv6 address with a zone or port fits easily). */
+export const MAX_CLIENT_IP_LENGTH = 64;
+
+const rightmostEntry = (value: string | null): string | null => {
+  if (value === null) return null;
+  const entries = value
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const last = entries.at(-1);
+  return last ? last.slice(0, MAX_CLIENT_IP_LENGTH) : null;
+};
+
+const HEXTET = /^[0-9a-f]{1,4}$/;
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+const ipv4 = (s: string): string | null => {
+  const m = IPV4.exec(s);
+  return m && m.slice(1).every((o) => Number(o) <= 255) ? m.slice(1).map(Number).join('.') : null;
+};
+
+/** The eight hextets of an IPv6 address (`::` expanded, a trailing dotted IPv4 counted as two), or null if it is not one. */
+function ipv6Hextets(s: string): number[] | null {
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const parse = (part: string): number[] | null => {
+    if (part === '') return [];
+    const out: number[] = [];
+    const groups = part.split(':');
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i]!;
+      if (i === groups.length - 1 && g.includes('.')) {
+        const v4 = ipv4(g);
+        if (v4 === null) return null;
+        const [a, b, c, d] = v4.split('.').map(Number) as [number, number, number, number];
+        out.push((a << 8) | b, (c << 8) | d);
+      } else if (HEXTET.test(g)) out.push(parseInt(g, 16));
+      else return null;
+    }
+    return out;
+  };
+  const left = parse(halves[0]!);
+  const right = halves.length === 2 ? parse(halves[1]!) : [];
+  if (left === null || right === null) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const fill = 8 - left.length - right.length;
+  return fill >= 1 ? [...left, ...new Array<number>(fill).fill(0), ...right] : null;
+}
+
+/**
+ * S37 — the limiter key for one client address. IPv4: the address itself (a `:port` suffix dropped). IPv6: its /64
+ * prefix, written `a:b:c:d::/64` — one customer is given a whole /64 and can use a fresh address from it for every
+ * request, so counting full IPv6 addresses would count nothing. An IPv4-mapped IPv6 address (`::ffff:1.2.3.4`) is
+ * its IPv4 address. Brackets, a port and a zone (`%eth0`) are ignored. Anything that is neither is kept as it is
+ * (lower-cased): still one key per distinct value.
+ */
+export function limiterKey(address: string): string {
+  let s = address.trim().toLowerCase();
+  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(s);
+  if (bracketed) s = bracketed[1]!;
+  const v4WithPort = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(s);
+  if (v4WithPort) s = v4WithPort[1]!;
+  const v4 = ipv4(s);
+  if (v4 !== null) return v4;
+  const hextets = ipv6Hextets(s.split('%')[0]!);
+  if (hextets === null) return s;
+  if (hextets.slice(0, 5).every((h) => h === 0) && hextets[5] === 0xffff) return `${hextets[6]! >> 8}.${hextets[6]! & 255}.${hextets[7]! >> 8}.${hextets[7]! & 255}`;
+  return `${hextets
+    .slice(0, 4)
+    .map((h) => h.toString(16))
+    .join(':')}::/64`;
+}
+
+/** The limiter key for this request (see limiterKey) and where it came from; null when there is no address at all. */
+export function resolveClientIp(headers: HeaderSource, trustedHeader?: string): { readonly ip: string | null; readonly source: ClientIpSource } {
+  const address = trustedHeader ? rightmostEntry(headers.get(trustedHeader)) : rightmostEntry(headers.get('x-forwarded-for'));
+  if (address === null) return { ip: null, source: 'none' };
+  return { ip: limiterKey(address), source: trustedHeader ? 'trusted-header' : 'x-forwarded-for-rightmost' };
+}
+
+/**
+ * S37 (DEBUG_CLIENT_IP only): one line per matchmaking request, for checking the deployed proxy chain — the address
+ * resolved and the forwarding headers it was chosen from. Off by default: these are real addresses.
+ */
+export function clientIpDebugLine(headers: HeaderSource, resolved: { readonly ip: string | null; readonly source: ClientIpSource }, trustedHeader?: string): string {
+  const show = (name: string) => `${name}=${JSON.stringify(headers.get(name))}`;
+  const names = ['x-forwarded-for', 'cf-connecting-ip', 'true-client-ip', 'x-real-ip'];
+  if (trustedHeader && !names.includes(trustedHeader)) names.push(trustedHeader);
+  return `[client-ip] resolved=${JSON.stringify(resolved.ip)} source=${resolved.source} ${names.map(show).join(' ')}`;
+}
+
+/** A sliding-window counter per key (client IP — an IPv6 client's /64, see limiterKey). Pure apart from the injected clock (default: the real clock, clock.ts). */
 export class RoomCreationLimiter {
   readonly #max: number;
   readonly #windowMs: number;
